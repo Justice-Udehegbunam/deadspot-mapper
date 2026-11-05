@@ -1,0 +1,521 @@
+"use client";
+
+/* ------------------------------------------------------------------ */
+/*  useIndoorScan — shared movement + measurement pipeline             */
+/*                                                                     */
+/*  Simulated events and real sensor events both flow through          */
+/*  applyMovement() → the exact same position/trail/measurement        */
+/*  pipeline. All animation frames, listeners and probes are cleaned   */
+/*  up on unmount / stage change.                                      */
+/* ------------------------------------------------------------------ */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  MIN_POINTS_FOR_RESULTS,
+  type Landmark,
+  type LandmarkCategory,
+  type NetworkMeasurement,
+  type Point2D,
+  type PositionEstimate,
+  type PromptSuggestion,
+  type ScanSession,
+  type ScanSource,
+  type ScanStage,
+  type ScanStatus,
+} from "@/lib/indoor/types";
+import { clampRoom, computeGuidance, detectPrompt, saveIndoorMap, type GuidanceInfo } from "@/lib/indoor/signal";
+import { simulateMeasurement, takeRealMeasurement } from "@/lib/indoor/probe";
+import { SensorTracker, detectSensors, type SensorAvailability } from "@/lib/indoor/sensors";
+import { SimWalk, type SimBias } from "@/lib/indoor/simulator";
+
+const ORIGIN: PositionEstimate = { x: 0, y: 0, headingRad: null, uncertaintyM: 0.25, ts: 0 };
+const MEASURE_DIST_M = 1.1; // probe roughly every stride-and-a-bit
+const MEASURE_MAX_GAP_MS = 7000; // …or at least every 7 s while moving
+const TRAIL_MIN_M = 0.35;
+
+let uid = 0;
+const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(uid++).toString(36)}`;
+
+export interface PendingPromptState {
+  prompt: PromptSuggestion;
+}
+
+export function useIndoorScan() {
+  const [stage, setStage] = useState<ScanStage>("setup");
+  const [scanStatus, setScanStatus] = useState<ScanStatus>("scanning");
+  const [source, setSource] = useState<ScanSource>("simulated");
+  const [session, setSession] = useState<ScanSession>(() => ({
+    id: nextId("scan"),
+    startedTs: Date.now(),
+    finishedTs: null,
+    source: "simulated",
+  }));
+  const [position, setPosition] = useState<PositionEstimate>(ORIGIN);
+  const [trail, setTrail] = useState<Point2D[]>([{ x: 0, y: 0 }]);
+  const [measurements, setMeasurements] = useState<NetworkMeasurement[]>([]);
+  const [landmarks, setLandmarks] = useState<Landmark[]>([]);
+  const [prompt, setPrompt] = useState<PromptSuggestion | null>(null);
+  const [guidance, setGuidance] = useState<GuidanceInfo | null>(null);
+  const [guidanceOpen, setGuidanceOpen] = useState(false);
+  const [simTarget, setSimTargetState] = useState<Point2D | null>(null);
+  const [simBias, setSimBiasState] = useState<SimBias>("neutral");
+  const [simSpeed, setSimSpeedState] = useState(1.1);
+  const [measError, setMeasError] = useState<string | null>(null);
+  const [savedOk, setSavedOk] = useState<boolean | null>(null);
+  const [movementIdle, setMovementIdle] = useState(false);
+  const [sensors] = useState<SensorAvailability>(() => detectSensors());
+
+  /* ---------------- refs (loop-safe mirrors) ---------------- */
+  const posRef = useRef<PositionEstimate>(ORIGIN);
+  const statusRef = useRef<ScanStatus>("scanning");
+  const sourceRef = useRef<ScanSource>("simulated");
+  const sessionRef = useRef<ScanSession>(session);
+  const measRef = useRef<NetworkMeasurement[]>([]);
+  const simRef = useRef<SimWalk | null>(null);
+  const sensorRef = useRef<SensorTracker | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const distSinceRef = useRef(0);
+  const lastMeasTsRef = useRef(0);
+  const measBusyRef = useRef(false);
+  const failStreakRef = useRef(0);
+  const lastPromptIdxRef = useRef(-3);
+  const autoGuidedRef = useRef(false);
+  const trailLastRef = useRef<Point2D>({ x: 0, y: 0 });
+  const flushAccRef = useRef({ dx: 0, dy: 0 });
+  const frameMovedRef = useRef(false);
+  const lastMoveTsRef = useRef(0); // last *applied* movement (any source)
+  const idleCheckTsRef = useRef(0);
+
+  useEffect(() => { statusRef.current = scanStatus; }, [scanStatus]);
+  useEffect(() => { sourceRef.current = source; }, [source]);
+  useEffect(() => { sessionRef.current = session; }, [session]);
+
+  /* ---------------- measurement commit + prompt detection ---------------- */
+  const commitMeasurement = useCallback((m: NetworkMeasurement) => {
+    measRef.current = [...measRef.current, m];
+    setMeasurements(measRef.current);
+    const p = detectPrompt(measRef.current, lastPromptIdxRef.current);
+    if (p) setPrompt(p);
+  }, []);
+
+  const takeMeasurement = useCallback(async () => {
+    if (statusRef.current !== "scanning" || measBusyRef.current) return;
+    const src = sourceRef.current;
+    const at = posRef.current;
+    const sessionId = sessionRef.current.id;
+
+    if (src === "sensors") {
+      measBusyRef.current = true;
+      try {
+        const live = await takeRealMeasurement();
+        if (live.throughputMbps == null && live.latencyMs == null) {
+          failStreakRef.current++;
+          setMeasError(
+            failStreakRef.current >= 2 ? "Live probe failed — measurements paused. Check your connection." : null
+          );
+          return;
+        }
+        failStreakRef.current = 0;
+        setMeasError(null);
+        commitMeasurement({
+          id: nextId("m"),
+          ts: Date.now(),
+          x: at.x, y: at.y,
+          throughputMbps: live.throughputMbps ?? 0,
+          latencyMs: live.latencyMs ?? 0,
+          packetLossPct: null, // browsers cannot measure packet loss here
+          wifiRssiDbm: null,   // browsers cannot expose Wi-Fi RSSI
+          source: "real",
+        });
+      } finally {
+        measBusyRef.current = false;
+      }
+      return;
+    }
+
+    // Simulated scan — clearly labelled simulated samples.
+    const bias = simRef.current?.effectiveBias() ?? "neutral";
+    const s = simulateMeasurement(bias);
+    commitMeasurement({
+      id: nextId("m"),
+      ts: Date.now(),
+      x: at.x, y: at.y,
+      throughputMbps: s.throughputMbps,
+      latencyMs: s.latencyMs,
+      packetLossPct: s.packetLossPct,
+      wifiRssiDbm: null,
+      source: "simulated",
+    });
+    void sessionId;
+  }, [commitMeasurement]);
+
+  /* ---------------- movement application (shared pipeline) ---------------- */
+  const lastPosSyncRef = useRef(0);
+  const applyMovement = useCallback(
+    (dx: number, dy: number) => {
+      if (dx === 0 && dy === 0) return;
+      const p = posRef.current;
+      const next = clampRoom({ x: p.x + dx, y: p.y + dy });
+      const moved = Math.hypot(next.x - p.x, next.y - p.y);
+      if (moved < 1e-4) return;
+
+      const heading =
+        moved > 0.02
+          ? Math.atan2(dx, dy) // bearing clockwise from north (y = north)
+          : p.headingRad;
+      posRef.current = { ...next, headingRad: heading, uncertaintyM: p.uncertaintyM, ts: Date.now() };
+      distSinceRef.current += moved;
+      frameMovedRef.current = true; // REAL applied movement (may be wall-blocked upstream)
+      lastMoveTsRef.current = Date.now();
+
+      // Reached the tap target?
+      if (simTarget && Math.hypot(next.x - simTarget.x, next.y - simTarget.y) < 0.3) {
+        setSimTargetState(null);
+      }
+
+      if (Math.hypot(next.x - trailLastRef.current.x, next.y - trailLastRef.current.y) >= TRAIL_MIN_M) {
+        trailLastRef.current = { x: next.x, y: next.y };
+        setTrail((t) => [...t, { x: next.x, y: next.y }]);
+      }
+
+      // Sync the rendered position (~20 fps; always at least on stop/pause).
+      const now = performance.now();
+      if (now - lastPosSyncRef.current > 50) {
+        lastPosSyncRef.current = now;
+        setPosition(posRef.current);
+      }
+    },
+    [simTarget]
+  );
+
+  /* Buffered flush: sim produces ~60 events/s; commit at ~15 fps. */
+  const flushBuffer = useCallback(() => {
+    const { dx, dy } = flushAccRef.current;
+    if (dx !== 0 || dy !== 0) {
+      flushAccRef.current = { dx: 0, dy: 0 };
+      applyMovement(dx, dy);
+    }
+  }, [applyMovement]);
+
+  const bufferMovement = useCallback(
+    (dx: number, dy: number) => {
+      flushAccRef.current.dx += dx;
+      flushAccRef.current.dy += dy;
+    },
+    []
+  );
+
+  /* ---------------- main scan loop ---------------- */
+  useEffect(() => {
+    if (stage !== "scan" || scanStatus !== "scanning") return;
+    let alive = true;
+    let last = performance.now();
+    let uncertaintyAcc = 0;
+
+    const tick = (t: number) => {
+      if (!alive) return;
+      const dt = Math.min(0.06, (t - last) / 1000);
+      last = t;
+
+      const src = sourceRef.current;
+      if (src === "sensors" && sensorRef.current) {
+        const s = sensorRef.current;
+        const d = s.consumeStepDistance();
+        if (d > 0) {
+          const unit = s.headingUnit();
+          if (unit) bufferMovement(unit.x * d, unit.y * d);
+        }
+        uncertaintyAcc += dt;
+        if (uncertaintyAcc > 0.5) {
+          uncertaintyAcc = 0;
+          posRef.current = { ...posRef.current, uncertaintyM: s.uncertaintyM };
+        }
+        // Idle-hint check (~1 Hz, state flips only on change): if no step has
+        // been applied for 10 s the user is probably sitting at a desk.
+        const nowMs = Date.now();
+        if (nowMs - idleCheckTsRef.current > 1000) {
+          idleCheckTsRef.current = nowMs;
+          const idle = nowMs - lastMoveTsRef.current > 10000;
+          setMovementIdle((prev) => (prev === idle ? prev : idle));
+        }
+      } else if (src === "simulated" && simRef.current) {
+        const ev = simRef.current.update(dt, posRef.current);
+        if (ev) bufferMovement(ev.dx, ev.dy);
+      }
+
+      flushBuffer();
+
+      // Probe cadence: distance-based, time-floored while still moving.
+      const now = Date.now();
+      if (
+        distSinceRef.current >= MEASURE_DIST_M ||
+        (frameMovedRef.current && now - lastMeasTsRef.current >= MEASURE_MAX_GAP_MS)
+      ) {
+        distSinceRef.current = 0;
+        lastMeasTsRef.current = now;
+        frameMovedRef.current = false;
+        void takeMeasurement();
+      } else {
+        frameMovedRef.current = false;
+      }
+
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      alive = false;
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [stage, scanStatus, bufferMovement, flushBuffer, takeMeasurement]);
+
+  /* Auto-guidance once enough data exists (first time only). */
+  useEffect(() => {
+    if (stage === "scan" && measurements.length >= 5 && !autoGuidedRef.current) {
+      autoGuidedRef.current = true;
+      setGuidance(computeGuidance(measurements, posRef.current, landmarks));
+      setGuidanceOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [measurements.length, stage]);
+
+  /* ---------------- lifecycle ---------------- */
+  useEffect(() => {
+    return () => {
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      sensorRef.current?.stop();
+    };
+  }, []);
+
+  const resetSessionData = useCallback(() => {
+    posRef.current = ORIGIN;
+    trailLastRef.current = { x: 0, y: 0 };
+    measRef.current = [];
+    distSinceRef.current = 0;
+    lastMeasTsRef.current = Date.now();
+    failStreakRef.current = 0;
+    lastPromptIdxRef.current = -3;
+    autoGuidedRef.current = false;
+    flushAccRef.current = { dx: 0, dy: 0 };
+    lastMoveTsRef.current = Date.now();
+    idleCheckTsRef.current = 0;
+    setMovementIdle(false);
+    setPosition(ORIGIN);
+    setTrail([{ x: 0, y: 0 }]);
+    setMeasurements([]);
+    setLandmarks([]);
+    setPrompt(null);
+    setGuidance(null);
+    setGuidanceOpen(false);
+    setSimTargetState(null);
+    setMeasError(null);
+    setSavedOk(null);
+  }, []);
+
+  const startScan = useCallback(
+    (src: ScanSource) => {
+      simRef.current = new SimWalk();
+      sensorRef.current?.stop();
+      sensorRef.current = src === "sensors" ? new SensorTracker() : null;
+      if (sensorRef.current) sensorRef.current.start();
+      resetSessionData();
+      lastMeasTsRef.current = Date.now();
+      const s: ScanSession = { id: nextId("scan"), startedTs: Date.now(), finishedTs: null, source: src };
+      sessionRef.current = s;
+      setSession(s);
+      setSource(src);
+      setScanStatus("scanning");
+      setStage("scan");
+    },
+    [resetSessionData]
+  );
+
+  const pauseScan = useCallback(() => {
+    lastPosSyncRef.current = 0;
+    setPosition(posRef.current);
+    setScanStatus("paused");
+  }, []);
+  const resumeScan = useCallback(() => {
+    lastMeasTsRef.current = Date.now();
+    lastMoveTsRef.current = Date.now(); // grace period before the idle hint returns
+    idleCheckTsRef.current = 0;
+    setScanStatus("scanning");
+  }, []);
+
+  /**
+   * Switch the movement source mid-scan (escape hatch for desktops that
+   * expose motion APIs but detect no walking). Already-taken measurements
+   * keep their per-sample source tag, so nothing is mislabelled.
+   */
+  const switchSource = useCallback((src: ScanSource) => {
+    if (src === sourceRef.current) return;
+    sensorRef.current?.stop();
+    sensorRef.current = src === "sensors" ? new SensorTracker() : null;
+    if (sensorRef.current) sensorRef.current.start();
+    lastMoveTsRef.current = Date.now();
+    lastMeasTsRef.current = Date.now();
+    idleCheckTsRef.current = 0;
+    setMovementIdle(false);
+    setSimTargetState(null);
+    const s: ScanSession = { ...sessionRef.current, source: src };
+    sessionRef.current = s;
+    setSession(s);
+    setSource(src);
+  }, []);
+
+  const finishScan = useCallback(() => {
+    if (measRef.current.length < MIN_POINTS_FOR_RESULTS) return;
+    sensorRef.current?.stop();
+    const s: ScanSession = { ...sessionRef.current, finishedTs: Date.now() };
+    sessionRef.current = s;
+    setSession(s);
+    setScanStatus("finished");
+    setStage("results");
+  }, []);
+
+  /** Re-enter the live map from results (data preserved). */
+  const returnToMap = useCallback(() => {
+    setScanStatus("paused");
+    setStage("scan");
+  }, []);
+
+  const startNewScan = useCallback(() => {
+    resetSessionData();
+    setStage("calibration");
+  }, [resetSessionData]);
+
+  const exitToSetup = useCallback(() => {
+    sensorRef.current?.stop();
+    resetSessionData();
+    setStage("setup");
+  }, [resetSessionData]);
+
+  /* Re-zero the origin at the current position (sensor drift reset). */
+  const recalibrateOrigin = useCallback(() => {
+    const p = posRef.current;
+    if (p.x === 0 && p.y === 0) return;
+    trailLastRef.current = { x: trailLastRef.current.x - p.x, y: trailLastRef.current.y - p.y };
+    measRef.current = measRef.current.map((m) => ({ ...m, x: m.x - p.x, y: m.y - p.y }));
+    setMeasurements(measRef.current);
+    setLandmarks((ls) => ls.map((l) => ({ ...l, x: l.x - p.x, y: l.y - p.y })));
+    setTrail((t) => t.map((q) => clampRoom({ x: q.x - p.x, y: q.y - p.y })));
+    posRef.current = { ...ORIGIN, headingRad: p.headingRad };
+    setPosition(posRef.current);
+  }, []);
+
+  /* ---------------- simulation controls ---------------- */
+  const simTargetTo = useCallback((p: Point2D) => {
+    simRef.current?.setTarget(p);
+    setSimTargetState(p);
+  }, []);
+
+  const simStep = useCallback(() => {
+    const ev = simRef.current?.singleStep(posRef.current, posRef.current.headingRad);
+    if (ev) applyMovement(ev.dx, ev.dy);
+  }, [applyMovement]);
+
+  const simSetBias = useCallback((b: SimBias) => {
+    if (simRef.current) simRef.current.bias = b;
+    setSimBiasState(b);
+  }, []);
+
+  const simSetSpeed = useCallback((v: number) => {
+    if (simRef.current) simRef.current.speed = v;
+    setSimSpeedState(v);
+  }, []);
+
+  const simSudden = useCallback(() => simRef.current?.triggerSudden(), []);
+
+  /* Manual tap-to-walk (used by production "simulated" scans too). */
+  const teleportTo = useCallback(
+    (p: Point2D) => {
+      const c = clampRoom(p);
+      applyMovement(c.x - posRef.current.x, c.y - posRef.current.y);
+    },
+    [applyMovement]
+  );
+
+  /* ---------------- landmarks ---------------- */
+  const addLandmark = useCallback(
+    (p: Point2D, category: LandmarkCategory, label?: string) => {
+      const meta = { window: "Window", desk: "Desk", door: "Door", corner: "Corner", other: "Other", deadzone: "Dead Zone" }[category];
+      const l: Landmark = {
+        id: nextId("lm"),
+        x: p.x, y: p.y,
+        category,
+        label: label?.trim() || meta,
+        sessionId: sessionRef.current.id,
+        ts: Date.now(),
+      };
+      setLandmarks((ls) => [...ls, l]);
+    },
+    []
+  );
+
+  const updateLandmark = useCallback((id: string, patch: Partial<Pick<Landmark, "label" | "category">>) => {
+    setLandmarks((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
+  }, []);
+
+  const removeLandmark = useCallback((id: string) => {
+    setLandmarks((ls) => ls.filter((l) => l.id !== id));
+  }, []);
+
+  /* ---------------- prompt + guidance actions ---------------- */
+  const dismissPrompt = useCallback(() => {
+    lastPromptIdxRef.current = measRef.current.length - 1;
+    setPrompt(null);
+  }, []);
+
+  const tagFromPrompt = useCallback(() => {
+    if (!prompt) return null;
+    const p = { x: prompt.x, y: prompt.y };
+    lastPromptIdxRef.current = measRef.current.length - 1;
+    setPrompt(null);
+    return p;
+  }, [prompt]);
+
+  // Landmarks ref so openGuidance sees latest without re-creating.
+  const landmarksRef = useRef<Landmark[]>([]);
+  useEffect(() => { landmarksRef.current = landmarks; }, [landmarks]);
+
+  const openGuidance = useCallback(() => {
+    setGuidance(computeGuidance(measRef.current, posRef.current, landmarksRef.current));
+    setGuidanceOpen(true);
+  }, []);
+
+  const closeGuidance = useCallback(() => setGuidanceOpen(false), []);
+
+  /* ---------------- save map ---------------- */
+  const saveMap = useCallback(() => {
+    const res = saveIndoorMap(sessionRef.current, measRef.current, landmarksRef.current);
+    setSavedOk(res.saved);
+    return res.saved;
+  }, []);
+
+  /* Latest measurement for the HUD. */
+  const latest = measurements.length > 0 ? measurements[measurements.length - 1] : null;
+
+  return {
+    // stage
+    stage, setStage,
+    // scan state
+    scanStatus, source, session, position, trail, measurements, landmarks,
+    prompt, guidance, guidanceOpen, simTarget, simBias, simSpeed, measError, savedOk, sensors,
+    latest,
+    canFinish: measurements.length >= MIN_POINTS_FOR_RESULTS,
+    // navigation + lifecycle
+    startScan, pauseScan, resumeScan, finishScan, returnToMap, startNewScan, exitToSetup,
+    recalibrateOrigin, switchSource, movementIdle,
+    // simulation
+    simTargetTo, simStep, simSetBias, simSetSpeed, simSudden, teleportTo,
+    // landmarks
+    addLandmark, updateLandmark, removeLandmark,
+    // prompts + guidance
+    dismissPrompt, tagFromPrompt, openGuidance, closeGuidance, setGuidanceOpen,
+    // persistence
+    saveMap,
+  };
+}
+
+export type IndoorScan = ReturnType<typeof useIndoorScan>;
