@@ -1,36 +1,58 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Deadspot Mapper
 
-## Getting Started
+A mobile-first web suite for honestly measuring Nigerian mobile networks and mapping indoor signal dead spots — built for SIWES.
 
-First, run the development server:
+The problem it starts from: speed-test tools happily show numbers, but the numbers rarely say *what was measured, where it measured, or whether it measured at all*. Deadspot Mapper is built around the opposite discipline — **every displayed value is traceable to bytes that physically traveled the user's network**.
+
+## Screens & flows
+
+- **Speedometer** — latency / jitter / packet loss, download, upload, ISP detection, dead-spot logging
+- **ISP Hub** — live carrier/ISP identity (verified ASN lookup, no guessing)
+- **Outdoor radar & Indoor mapping** — 4-stage flow (setup → sensor calibration → live walk-mapping radar → results floorplan) that traces dead spots within a room using motion sensors and a bearing-corrected dead-reckoning model
+
+## Measurement design (the honest part)
+
+- **Real path or nothing.** Every stage measures against a public internet measurement point (Cloudflare's edge) over the user's actual ISP path. If the edge is unreachable, the app retries once visibly, then shows **no number** (`--`) with a plain-language reason — loopback figures are never substituted.
+- **Cumulative accounting.** Final throughput is `bytes confirmed ÷ time the confirmations took` — immune to bursty-ack sampling artifacts and post-window drain inflation.
+- **Ookla-style aggregates.** Download uses 4 parallel streams; upload uses concurrent 1 MB uploads. A leaner single sequential probe is used as the one retry shape on struggling radios.
+- **Data-plan friendly.** Byte caps (60 MB down / 15 MB up) and bounded windows.
+- **Traceable per post.** Upload delivery is counted only when the edge confirms receipt (Cloudflare's own `server-timing` agrees byte-for-byte).
+- **Honest ISP identity.** Nigerian ISPs are resolved from a hand-verified ASN dictionary (MTN, Airtel, Glo, 9mobile, Swift, Spectranet, ipNX, Starlink, Tizeti, Smile, FiberOne, Layer3, VDT, Medallion, Cobranet, MainOne, SimbaNET, inq.). Unknown ASNs render as `ASN nnn — org` — never a guessed carrier name.
+- **Labelled simulation.** The indoor mapper flags simulated data with a SIM badge whenever the simulator runs; sensors are requested only on explicit user action.
+
+## Tech
+
+Next.js (App Router) · React 19 · TypeScript · Tailwind CSS v4 · Cloudflare speed endpoints · Node-based carrier lookup route
+
+## Running it
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev:https   # HTTPS dev server on port 3000 (required for motion sensors on phones)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+HTTPS uses a self-signed pair in `certificates/` (gitignored). Browsers will show a one-time certificate warning — the sensors (DeviceMotion/DeviceOrientation) only work in a secure context. Plain `HTTP` on port 3000 is not served; don't run `npm run dev` alongside `dev:https` (Next allows one dev server per project directory).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Project structure
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+src/
+  lib/
+    speedTest.ts       # measurement engine (stages A/B/C)
+    sparkline.ts       # sparkline sampling
+    indoor/            # indoor domain: types, sensors, signal, simulator, probe
+  hooks/
+    useNetworkTelemetry.ts   # speedometer state machine + carrier detection
+    useIndoorScan.ts         # indoor flow state machine
+  components/
+    speedtest/         # gauge, cards, status, drawer
+    indoor/            # setup, calibration, live radar, results
+    radar/, isp/       # outdoor flow, ISP hub
+  app/api/
+    probe/             # health/probe endpoint
+    telemetry/carrier/ # server-side ASN → ISP resolution
+```
 
-## Learn More
+## Status
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Active development. The speed-test engine has been field-validated against Ookla and Fast.com on Nigerian mobile lines (MTN) with back-to-back parity runs.
