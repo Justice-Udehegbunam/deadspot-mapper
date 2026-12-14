@@ -49,8 +49,10 @@ export interface SpeedTestCallbacks {
 const PING_COUNT = 8; // Stage A samples
 const PING_TIMEOUT_MS = 3000;
 
-/** Measurement target for latency/upload — the real internet path. */
-const CF_LATENCY_URL = (r: number) =>
+/** Measurement target for latency/upload — the real internet path.
+ *  Also used by the ISP Hub's 5-minute probe so both steps measure the
+ *  same route; nothing local (loopback) may ever feed displayed numbers. */
+export const CF_LATENCY_URL = (r: number) =>
   `https://speed.cloudflare.com/__down?bytes=0&r=${r}`;
 const CF_UPLOAD_URL = "https://speed.cloudflare.com/__up";
 const UPLOAD_TIMEOUT_MS = 25_000; // one 1 MB POST on a slow line

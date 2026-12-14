@@ -19,6 +19,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectionSubtitle, runSpeedTest } from "@/lib/speedTest";
 import { DEFAULT_SAMPLES } from "@/lib/sparkline";
+import {
+  mapProviderToCarrier,
+  saveCarrierBenchmark,
+  saveActiveIsp,
+} from "@/lib/isp/carriers";
 
 /* ------------------------ ASN dictionary (verified) ----------------- */
 
@@ -332,6 +337,53 @@ export function useNetworkTelemetry() {
   const finalDownloadRef = useRef<number | null>(null);
   const ispRunRef = useRef<Promise<void> | null>(null);
 
+  // Benchmarks: numeric copies of the latest run used to persist
+  // `deadspot_isp_benchmarks[carrier]` when a test completes, so the
+  // Step 3 ISP Hub can bind this carrier as "Live SIM Measured".
+  const benchUpRef = useRef(0);
+  const benchLatRef = useRef(0);
+  const benchJitRef = useRef(0);
+  const benchLossRef = useRef(0);
+  const ispProviderRef = useRef("Detecting ISP...");
+  useEffect(() => {
+    ispProviderRef.current = ispProvider;
+  }, [ispProvider]);
+
+  const persistBenchmark = useCallback(() => {
+    const dl = finalDownloadRef.current ?? 0;
+    const up = benchUpRef.current;
+    const lat = benchLatRef.current;
+    const jit = benchJitRef.current;
+    const loss = benchLossRef.current;
+    const carrier = mapProviderToCarrier(ispProviderRef.current);
+    if (!carrier || dl <= 0 || up <= 0 || lat <= 0) return;
+    saveCarrierBenchmark(carrier, {
+      downloadMbps: dl,
+      uploadMbps: up,
+      latencyMs: lat,
+      jitterMs: Number.isFinite(jit) ? jit : 0,
+      lossPct: Number.isFinite(loss) ? loss : 0,
+      gen: networkGeneration(),
+      ts: Date.now(),
+    });
+  }, []);
+
+  /** Bridge for runSpeedTest's onStage: keeps phase/emphasis state and
+   *  persists the finished run as a carrier benchmark at "done". */
+  const persistOnDone = useCallback(
+    (stage: Phase | "done") => {
+      setPhase(stage);
+      if (stage === "done") {
+        if (benchUpRef.current > 0) persistBenchmark();
+        setEmphFrac(null);
+        setIspGen(networkGeneration());
+      } else {
+        setEmphFrac(0);
+      }
+    },
+    [persistBenchmark]
+  );
+
   const detectIsp = useCallback(async () => {
     // single-flight: dedupe concurrent lookups; always re-check on network change
     if (ispRunRef.current) {
@@ -357,6 +409,9 @@ export function useNetworkTelemetry() {
         setIspStatus("fallback");
       }
       setIspGen(networkGeneration());
+      // Share the resolved identity with the Step 3 ISP Hub over storage —
+      // that view binds the live-SIM board figure to this detection.
+      saveActiveIsp(found.name ?? found.org, found.asn);
     })();
     ispRunRef.current = run;
     try {
@@ -418,6 +473,10 @@ export function useNetworkTelemetry() {
     const ac = new AbortController();
     abortRef.current = ac;
     finalDownloadRef.current = null;
+    benchUpRef.current = 0;
+    benchLatRef.current = 0;
+    benchJitRef.current = 0;
+    benchLossRef.current = 0;
     dlRawRef.current = [];
     ulRawRef.current = [];
     dlPeakRef.current = 0;
@@ -441,21 +500,19 @@ export function useNetworkTelemetry() {
     try {
       await runSpeedTest({
         signal: ac.signal,
-        onStage: (stage) => {
-          setPhase(stage);
-          if (stage === "done") {
-            setEmphFrac(null);
-            setIspGen(networkGeneration());
-          } else {
-            setEmphFrac(0);
-          }
-        },
+        onStage: persistOnDone,
         onSubtitle: setSubtitle,
         onStatus: setStatusText,
         onLatencyProgress: ({ latency: l, jitter: j, loss: ls }) => {
           setLatency(l);
           setJitter(j);
           setLoss(ls);
+          const lnum = Number.parseFloat(l);
+          const jnum = Number.parseFloat(j);
+          const lsnum = Number.parseFloat(ls);
+          if (Number.isFinite(lnum)) benchLatRef.current = lnum;
+          if (Number.isFinite(jnum)) benchJitRef.current = jnum;
+          if (Number.isFinite(lsnum)) benchLossRef.current = lsnum;
         },
         onTick: (stage, mbps) => {
           setGaugeSpeed(mbps);
@@ -471,6 +528,7 @@ export function useNetworkTelemetry() {
         },
         onUploadFinal: (mbps) => {
           const v = Math.max(0, mbps);
+          benchUpRef.current = v;
           setUpload(v <= 0 ? "--" : v.toFixed(2));
           // Return the main gauge readout to the final download speed
           if (finalDownloadRef.current !== null) {
@@ -486,7 +544,7 @@ export function useNetworkTelemetry() {
       abortRef.current = null;
       runningRef.current = false;
     }
-  }, [bumpCeiling, detectIsp, pushSample]);
+  }, [bumpCeiling, detectIsp, pushSample, persistOnDone]);
 
   return {
     // gauge
