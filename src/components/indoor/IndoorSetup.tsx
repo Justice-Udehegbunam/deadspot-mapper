@@ -25,7 +25,7 @@ import {
   deleteSavedIndoorMap,
   loadSavedIndoorMaps,
   type SavedIndoorMap,
-} from "@/lib/indoor/signal";
+} from "@/lib/indoor/savedMaps";
 
 export function IndoorSetup({
   onStart,
@@ -73,7 +73,7 @@ export function IndoorSetup({
   return (
     <div className="relative flex-1 min-h-0 flex flex-col bg-[#f4f7f5] text-[#141715]">
       {/* Header */}
-      <div className="flex items-center justify-between px-5 pt-4">
+      <div className="flex items-center justify-between px-5 pr-16 pt-4">
         <button
           aria-label="Back to environment selection"
           onClick={onBack}
@@ -90,6 +90,8 @@ export function IndoorSetup({
         </button>
       </div>
 
+      {/* Scrollable body: the CTA below stays pinned on compact screens. */}
+      <div className="flex-1 min-h-0 overflow-y-auto pb-2">
       <div className="px-6 mt-4">
         <h1 className="text-[26px] font-bold tracking-tight leading-[1.15]">
           Indoor
@@ -187,9 +189,10 @@ export function IndoorSetup({
           )}
         </div>
       )}
+      </div>
 
-      {/* CTA */}
-      <div className="mt-auto px-5 pb-7">
+      {/* CTA — always visible at the bottom */}
+      <div className="px-5 pb-7">
         <button
           onClick={onStart}
           className="w-full rounded-full bg-[#bef264] text-[#14210f] text-[14px] font-bold py-3.5 shadow-[0_8px_24px_rgba(190,242,100,0.35)] hover:brightness-105 active:scale-[0.99] transition flex items-center justify-center gap-2"

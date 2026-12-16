@@ -482,6 +482,9 @@ export function useIndoorScan() {
     // Re-zero the dead-reckoning drift too: uncertainty is derived from
     // sensorRef.steps, so without this the ±X.X m warning sticks forever.
     sensorRef.current?.resetSteps();
+    // HUD readout drops to 0 immediately, even while the scan is paused
+    // (the rAF loop that normally refreshes it isn't running then).
+    setSensorLive((prev) => ({ ...prev, steps: 0 }));
     posRef.current = { ...ORIGIN, headingRad: p.headingRad };
     setPosition(posRef.current);
   }, []);

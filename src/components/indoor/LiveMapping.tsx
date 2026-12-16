@@ -55,12 +55,28 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
   const latest = measurements.length > 0 ? measurements[measurements.length - 1] : null;
   const distanceWalked = trailLengthM(trail);
 
+  const [pickHint, setPickHint] = useState<string | null>(null);
+
+  /** Enter/leave pick mode with a clean hint state — a stale "no point
+   *  near there" message must never greet the next pick attempt. */
+  const enterPick = () => {
+    setPickHint(null);
+    setEditor({ kind: "pick" });
+  };
+  const closePick = () => {
+    setPickHint(null);
+    setEditor(null);
+  };
+
   /* ---- canvas interactions (single handler; behavior follows mode) ---- */
   const handleCanvasTarget = (p: Point2D) => {
     if (editor?.kind === "pick") {
       // Snap to the nearest recorded point; require one to exist.
       const snapped = snapNearest(p, measurements, trail);
-      if (snapped) setEditor({ kind: "create", x: snapped.x, y: snapped.y, hint: null });
+      if (snapped) {
+        setPickHint(null);
+        setEditor({ kind: "create", x: snapped.x, y: snapped.y, hint: null });
+      }
       else setPickHint("No recorded point near there — walk closer or tag your current position.");
       return;
     }
@@ -72,8 +88,6 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
     }
     simTargetTo(p);
   };
-
-  const [pickHint, setPickHint] = useState<string | null>(null);
 
   const submitLandmark = (category: LandmarkCategory, label: string) => {
     if (editor?.kind === "create") addLandmark({ x: editor.x, y: editor.y }, category, label);
@@ -258,7 +272,10 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
           <div className="absolute right-0 bottom-full mb-2 flex flex-col gap-2">
             <button
               aria-label="Tag landmark"
-              onClick={() => setEditor({ kind: "create", x: position.x, y: position.y })}
+              onClick={() => {
+                setPickHint(null);
+                setEditor({ kind: "create", x: position.x, y: position.y });
+              }}
               className="w-10 h-10 rounded-full bg-[#16202c]/95 border border-[#26364a] grid place-items-center text-[#cdd8e3] shadow-lg hover:bg-[#1d2836] transition"
             >
               <MapPin size={16} />
@@ -373,22 +390,23 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
             mode={editor}
             onSubmit={submitLandmark}
             onRemove={removeLandmark}
-            onClose={() => setEditor(null)}
-            onPickOnMap={
-              editor.kind === "create" ? () => setEditor({ kind: "pick" }) : undefined
-            }
+            onClose={closePick}
+            onPickOnMap={editor.kind === "create" ? enterPick : undefined}
           />
         )}
         {editor?.kind === "pick" && (
           <div className="absolute inset-x-0 bottom-0 z-40 flex gap-2 p-4">
             <button
-              onClick={() => setEditor({ kind: "create", x: position.x, y: position.y })}
+              onClick={() => {
+                setPickHint(null);
+                setEditor({ kind: "create", x: position.x, y: position.y });
+              }}
               className="flex-1 rounded-full bg-[#16202c] border border-[#26364a] px-4 py-2.5 text-[12px] font-semibold text-[#cdd8e3] hover:bg-[#1d2836] transition"
             >
               Tag current position instead
             </button>
             <button
-              onClick={() => setEditor(null)}
+              onClick={closePick}
               className="rounded-full bg-[#16202c] border border-[#26364a] px-4 py-2.5 text-[12px] font-semibold text-[#cdd8e3] hover:bg-[#1d2836] transition"
             >
               Cancel

@@ -9,7 +9,7 @@
 
 import { useState } from "react";
 import { useIndoorScan } from "@/hooks/useIndoorScan";
-import { loadSavedIndoorMaps, type SavedIndoorMap } from "@/lib/indoor/signal";
+import { loadSavedIndoorMaps, type SavedIndoorMap } from "@/lib/indoor/savedMaps";
 import { IndoorSetup } from "./IndoorSetup";
 import { SensorCalibration } from "./SensorCalibration";
 import { LiveMapping } from "./LiveMapping";
