@@ -247,35 +247,37 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
           </div>
         )}
 
-        {/* Right-side floating action buttons */}
-        <div className="absolute right-2.5 bottom-24 z-30 flex flex-col gap-2">
-          <button
-            aria-label="Tag landmark"
-            onClick={() => setEditor({ kind: "create", x: position.x, y: position.y })}
-            className="w-10 h-10 rounded-full bg-[#16202c]/95 border border-[#26364a] grid place-items-center text-[#cdd8e3] shadow-lg hover:bg-[#1d2836] transition"
-          >
-            <MapPin size={16} />
-          </button>
-          <button
-            aria-label="Directional guidance"
-            onClick={openGuidance}
-            disabled={measurements.length < 4}
-            className="w-10 h-10 rounded-full bg-[#16202c]/95 border border-[#26364a] grid place-items-center text-[#cdd8e3] shadow-lg hover:bg-[#1d2836] transition disabled:opacity-40"
-          >
-            <Compass size={16} />
-          </button>
-          <button
-            aria-label="Finish scan"
-            onClick={finishScan}
-            disabled={!canFinish}
-            className="w-10 h-10 rounded-full bg-[#22c55e] grid place-items-center text-[#0d141c] shadow-[0_0_16px_rgba(34,197,94,0.4)] transition hover:brightness-105 disabled:opacity-40 disabled:shadow-none"
-          >
-            <Flag size={16} />
-          </button>
-        </div>
+        {/* Bottom dock: FABs are anchored to the HUD's own top edge, so the
+            taller Sample Here row (and any error row) can never overlap them. */}
+        <div className="absolute inset-x-2.5 bottom-2.5 z-30">
+          <div className="absolute right-0 bottom-full mb-2 flex flex-col gap-2">
+            <button
+              aria-label="Tag landmark"
+              onClick={() => setEditor({ kind: "create", x: position.x, y: position.y })}
+              className="w-10 h-10 rounded-full bg-[#16202c]/95 border border-[#26364a] grid place-items-center text-[#cdd8e3] shadow-lg hover:bg-[#1d2836] transition"
+            >
+              <MapPin size={16} />
+            </button>
+            <button
+              aria-label="Directional guidance"
+              onClick={openGuidance}
+              disabled={measurements.length < 4}
+              className="w-10 h-10 rounded-full bg-[#16202c]/95 border border-[#26364a] grid place-items-center text-[#cdd8e3] shadow-lg hover:bg-[#1d2836] transition disabled:opacity-40"
+            >
+              <Compass size={16} />
+            </button>
+            <button
+              aria-label="Finish scan"
+              onClick={finishScan}
+              disabled={!canFinish}
+              className="w-10 h-10 rounded-full bg-[#22c55e] grid place-items-center text-[#0d141c] shadow-[0_0_16px_rgba(34,197,94,0.4)] transition hover:brightness-105 disabled:opacity-40 disabled:shadow-none"
+            >
+              <Flag size={16} />
+            </button>
+          </div>
 
         {/* Live telemetry HUD (bottom glass card) */}
-        <div className="absolute inset-x-2.5 bottom-2.5 z-20 rounded-2xl bg-[#111a24]/90 backdrop-blur-md border border-[#26364a] px-3.5 py-3 shadow-lg">
+        <div className="rounded-2xl bg-[#111a24]/90 backdrop-blur-md border border-[#26364a] px-3.5 py-3 shadow-lg">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="grid place-items-center w-8 h-8 rounded-lg bg-[#16202c] shrink-0">
@@ -329,9 +331,11 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
               <Crosshair size={12} />
               {sampling ? "Sampling…" : "Sample Here"}
             </button>
-            <span className="text-[9px] font-bold uppercase tracking-wider text-[#8fa0b3]">
-              {source === "sensors" ? "Cloudflare edge · real path" : "simulated sample"}
-            </span>
+            {source === "sensors" && (
+              <span className="text-[9px] font-bold uppercase tracking-wider text-[#8fa0b3]">
+                Cloudflare edge · real path
+              </span>
+            )}
           </div>
           {measError && (
             <p className="mt-2 rounded-lg bg-[#ef4444]/10 border border-[#ef4444]/30 px-2.5 py-1.5 text-[10px] text-[#f87171]">
@@ -339,6 +343,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
             </p>
           )}
         </div>
+      </div>
 
         {/* Landmark sheet */}
         {editor && editor.kind !== "pick" && (

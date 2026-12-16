@@ -89,6 +89,20 @@ export function useIndoorScan() {
   /** Loop-safe mirror: applyMovement reads this instead of the simTarget
    *  state, so setting/reaching a target never restarts the rAF loop. */
   const simTargetRef = useRef<Point2D | null>(null);
+  /** Probe epoch: bumped on every reset/source switch. A probe that
+   *  resolves after a bump is stale and must never commit or clear the
+   *  busy flag of a newer probe. */
+  const scanGenRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+
+  /** Cancel an in-flight probe and invalidate its result. */
+  const cancelInFlightProbe = useCallback(() => {
+    scanGenRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    measBusyRef.current = false;
+    setSampling(false);
+  }, []);
 
   useEffect(() => { statusRef.current = scanStatus; }, [scanStatus]);
   useEffect(() => { sourceRef.current = source; }, [source]);
@@ -106,6 +120,7 @@ export function useIndoorScan() {
    *  while paused (e.g. standing still at a desk or window corner). */
   const takeMeasurement = useCallback(async (force = false) => {
     if ((statusRef.current !== "scanning" && !force) || measBusyRef.current) return;
+    const gen = scanGenRef.current;
     const src = sourceRef.current;
     const at = posRef.current;
     const sessionId = sessionRef.current.id;
@@ -113,8 +128,12 @@ export function useIndoorScan() {
     if (src === "sensors") {
       measBusyRef.current = true;
       setSampling(true);
+      const ac = new AbortController();
+      probeAbortRef.current = ac;
       try {
-        const live = await takeRealMeasurement();
+        const live = await takeRealMeasurement(ac.signal);
+        // Session reset / source switch while the probe ran — discard it.
+        if (gen !== scanGenRef.current) return;
         if (live.throughputMbps == null && live.latencyMs == null) {
           failStreakRef.current++;
           setMeasError(
@@ -135,8 +154,13 @@ export function useIndoorScan() {
           source: "real",
         });
       } finally {
-        measBusyRef.current = false;
-        setSampling(false);
+        // A stale probe must not clear the busy flag/controller of the
+        // newer scan that superseded it.
+        if (gen === scanGenRef.current) {
+          measBusyRef.current = false;
+          setSampling(false);
+          if (probeAbortRef.current === ac) probeAbortRef.current = null;
+        }
       }
       return;
     }
@@ -299,6 +323,9 @@ export function useIndoorScan() {
   }, []);
 
   const resetSessionData = useCallback(() => {
+    // Exit / Start New Scan / Start Scan all funnel here: invalidate any
+    // probe still in flight before clearing the session's data.
+    cancelInFlightProbe();
     posRef.current = ORIGIN;
     trailLastRef.current = { x: 0, y: 0 };
     measRef.current = [];
@@ -322,7 +349,7 @@ export function useIndoorScan() {
     setSimTargetState(null);
     setMeasError(null);
     setSavedOk(null);
-  }, []);
+  }, [cancelInFlightProbe]);
 
   const startScan = useCallback(
     (src: ScanSource) => {
@@ -368,6 +395,9 @@ export function useIndoorScan() {
    */
   const switchSource = useCallback((src: ScanSource) => {
     if (src === sourceRef.current) return;
+    // Drop a sensor probe that may still be streaming; its old-sample
+    // source tag must not leak into the new source's session.
+    cancelInFlightProbe();
     sensorRef.current?.stop();
     sensorRef.current = src === "sensors" ? new SensorTracker() : null;
     if (sensorRef.current) sensorRef.current.start();
@@ -381,17 +411,19 @@ export function useIndoorScan() {
     sessionRef.current = s;
     setSession(s);
     setSource(src);
-  }, []);
+  }, [cancelInFlightProbe]);
 
   const finishScan = useCallback(() => {
     if (measRef.current.length < MIN_POINTS_FOR_RESULTS) return;
+    // No late sample may land in the results after the session is sealed.
+    cancelInFlightProbe();
     sensorRef.current?.stop();
     const s: ScanSession = { ...sessionRef.current, finishedTs: Date.now() };
     sessionRef.current = s;
     setSession(s);
     setScanStatus("finished");
     setStage("results");
-  }, []);
+  }, [cancelInFlightProbe]);
 
   /** Re-enter the live map from results (data preserved). */
   const returnToMap = useCallback(() => {

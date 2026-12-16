@@ -241,7 +241,7 @@ export function SensorCalibration({
         </div>
         <p className="mt-1 text-[10.5px] text-[#8fa0b3]">
           {previewDeg != null
-            ? `Live heading: ${Math.round(previewDeg)}°`
+            ? `Live heading: ${Math.round(previewDeg) % 360}°`
             : hasRealSensors
               ? "Compass preview starts on Continue"
               : "Preview sweep — device compass not available on this device"}

@@ -21,43 +21,73 @@ export interface LiveProbe {
   latencyMs: number | null;
 }
 
-/** 1 MB burst — 200 KB often completes before the radio link stabilises. */
+/** 1 MB is a CAP, not a requirement: a fast line finishes it well inside
+ *  the budget, a dead zone (<0.65 Mbps) stops at 3 s with ~2 MBit worth of
+ *  bytes already received — enough for an honest low reading. */
 const CF_DOWNLOAD_BYTES = 1_000_000;
-const PROBE_TIMEOUT_MS = 12_000;
+const LATENCY_TIMEOUT_MS = 4_000;
+const DOWNLOAD_BUDGET_MS = 3_000;
 
-/** One real measurement across the actual internet path. */
-export async function takeRealMeasurement(): Promise<LiveProbe> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+/** Link a caller's abort signal (session reset / source switch) into each
+ *  request controller; the short per-request budgets still apply. */
+function linkAbort(external: AbortSignal | undefined, internal: AbortController): void {
+  if (!external) return;
+  if (external.aborted) internal.abort();
+  else external.addEventListener("abort", () => internal.abort(), { once: true });
+}
 
-  // --- latency ---
+/** One real measurement across the actual internet path. `external` lets
+ *  the scan hook cancel a probe that is still in flight on reset. */
+export async function takeRealMeasurement(external?: AbortSignal): Promise<LiveProbe> {
+  // --- latency (independent of the download budget) ---
   let latencyMs: number | null = null;
-  try {
-    const t0 = performance.now();
-    const res = await fetch(CF_LATENCY_URL(Date.now()), { cache: "no-store", signal: ac.signal });
-    await res.arrayBuffer();
-    if (res.ok) latencyMs = performance.now() - t0;
-  } catch {
-    latencyMs = null;
+  {
+    const ac = new AbortController();
+    linkAbort(external, ac);
+    const timer = setTimeout(() => ac.abort(), LATENCY_TIMEOUT_MS);
+    try {
+      const t0 = performance.now();
+      const res = await fetch(CF_LATENCY_URL(Date.now()), { cache: "no-store", signal: ac.signal });
+      await res.arrayBuffer();
+      if (res.ok) latencyMs = performance.now() - t0;
+    } catch {
+      latencyMs = null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  // --- download throughput ---
+  // --- throughput: stream chunks within a 3 s window (Step-1 style) ---
   let throughputMbps: number | null = null;
+  let bytes = 0;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  const deadline = performance.now() + DOWNLOAD_BUDGET_MS;
+  const ac = new AbortController();
+  linkAbort(external, ac);
+  const timer = setTimeout(() => ac.abort(), DOWNLOAD_BUDGET_MS);
+  const t1 = performance.now();
+
   try {
-    const t1 = performance.now();
     const res = await fetch(
       `https://speed.cloudflare.com/__down?bytes=${CF_DOWNLOAD_BYTES}&cb=${Date.now().toString(36)}`,
-      { cache: "no-store", signal: ac.signal }
+      { cache: "no-store", signal: ac.signal, mode: "cors" }
     );
-    const buf = await res.arrayBuffer();
-    if (res.ok && buf.byteLength > 0) {
-      const secs = (performance.now() - t1) / 1000;
-      if (secs > 0.001) throughputMbps = (buf.byteLength * 8) / secs / 1e6;
+    if (!res.ok || !res.body) throw new Error("edge stream unavailable");
+    reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break; // full 1 MB arrived before the deadline
+      bytes += value.byteLength;
+      if (performance.now() >= deadline) break; // stop cleanly in a dead zone
     }
   } catch {
-    throughputMbps = null;
+    /* AbortController deadline / network error — partial bytes are still
+       reported below, exactly what a weak spot needs to show a low value. */
   } finally {
+    if (reader) void reader.cancel().catch(() => {});
     clearTimeout(timer);
+    const secs = (performance.now() - t1) / 1000;
+    if (bytes > 0 && secs > 0.001) throughputMbps = (bytes * 8) / secs / 1e6;
   }
 
   return { throughputMbps, latencyMs };
