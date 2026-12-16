@@ -8,7 +8,7 @@
 /* ------------------------------------------------------------------ */
 
 import { useState } from "react";
-import { X } from "lucide-react";
+import { Crosshair, X } from "lucide-react";
 import {
   LANDMARK_META,
   LANDMARK_ORDER,
@@ -23,9 +23,11 @@ export interface LandmarkSheetProps {
   onSubmit: (category: LandmarkCategory, label: string) => void;
   onRemove?: (id: string) => void;
   onClose: () => void;
+  /** Switch to the map-picking flow (snap to an older recorded dot). */
+  onPickOnMap?: () => void;
 }
 
-export function LandmarkSheet({ mode, onSubmit, onRemove, onClose }: LandmarkSheetProps) {
+export function LandmarkSheet({ mode, onSubmit, onRemove, onClose, onPickOnMap }: LandmarkSheetProps) {
   // Parent remounts this component with a `key` per target, so the initial
   // state below already reflects the current mode.
   const initial = mode.kind === "edit" ? mode.landmark : null;
@@ -55,11 +57,22 @@ export function LandmarkSheet({ mode, onSubmit, onRemove, onClose }: LandmarkShe
           </button>
         </div>
 
-        <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[#16202c] px-2.5 py-1">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-          <span className="text-[10.5px] font-medium text-[#aab8c7] tabular-nums">
-            {pt.x.toFixed(1)} m, {pt.y.toFixed(1)} m
-          </span>
+        <div className="mt-2 flex items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#16202c] px-2.5 py-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+            <span className="text-[10.5px] font-medium text-[#aab8c7] tabular-nums">
+              {pt.x.toFixed(1)} m, {pt.y.toFixed(1)} m
+            </span>
+          </div>
+          {mode.kind === "create" && onPickOnMap && (
+            <button
+              onClick={onPickOnMap}
+              className="inline-flex items-center gap-1 rounded-full border border-[#26364a] bg-[#1d2836] px-2.5 py-1 text-[10.5px] font-semibold text-[#cdd8e3] hover:border-[#22c55e]/50 hover:text-white transition"
+            >
+              <Crosshair size={11} />
+              Pick on map
+            </button>
+          )}
         </div>
 
         {mode.kind === "create" && mode.hint && (

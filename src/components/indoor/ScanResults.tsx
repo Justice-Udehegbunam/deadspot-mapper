@@ -33,6 +33,8 @@ export function ScanResults({
   onBackToMap,
   onNewScan,
   onSave,
+  review = false,
+  onBackToSetup,
 }: {
   session: { id: string; source: ScanSource };
   measurements: NetworkMeasurement[];
@@ -41,7 +43,11 @@ export function ScanResults({
   onBackToMap: () => void;
   onNewScan: () => void;
   onSave: () => boolean;
+  /** Read-only snapshot opened from Saved Scans. */
+  review?: boolean;
+  onBackToSetup?: () => void;
 }) {
+  const goBack = () => (review ? onBackToSetup?.() : onBackToMap());
   const [toast, setToast] = useState<null | { ok: boolean; text: string }>(null);
   useEffect(() => {
     if (!toast) return;
@@ -56,10 +62,10 @@ export function ScanResults({
         <p className="text-[14px] font-bold">Not enough data</p>
         <p className="text-[12px] text-[#787f7b]">No measurements were recorded in this scan.</p>
         <button
-          onClick={onBackToMap}
+          onClick={goBack}
           className="mt-2 rounded-full bg-[#bef264] px-5 py-2.5 text-[12.5px] font-bold text-[#14210f]"
         >
-          Return to map
+          {review ? "Back to Saved Scans" : "Return to map"}
         </button>
       </div>
     );
@@ -91,15 +97,19 @@ export function ScanResults({
       {/* Header */}
       <div className="flex items-center justify-between px-5 pt-4">
         <button
-          aria-label="Return to live map"
-          onClick={onBackToMap}
+          aria-label={review ? "Back to saved scans" : "Return to live map"}
+          onClick={goBack}
           className="w-9 h-9 rounded-full bg-white border border-[#dfe7e2] grid place-items-center text-[#3d4340] shadow-sm hover:bg-[#f3f6f3] transition"
         >
           <ChevronLeft size={17} strokeWidth={2.2} />
         </button>
         <div className="text-right pr-16">
-          <p className="text-[15px] font-bold leading-tight">Scan Results</p>
-          <p className="text-[10.5px] text-[#787f7b]">Your indoor network map is ready.</p>
+          <p className="text-[15px] font-bold leading-tight">
+            {review ? "Saved Scan" : "Scan Results"}
+          </p>
+          <p className="text-[10.5px] text-[#787f7b]">
+            {review ? "Saved snapshot · read-only" : "Your indoor network map is ready."}
+          </p>
         </div>
       </div>
 
@@ -202,33 +212,45 @@ export function ScanResults({
         </p>
       </div>
 
-      {/* Save CTA */}
+      {/* Save CTA / review exit */}
       <div className="px-5 pt-2 pb-6 relative">
-        {toast && (
-          <div
-            role="status"
-            className={`absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-30 rounded-full px-4 py-2 text-[11px] font-semibold shadow-lg animate-[np-enter-up_300ms_cubic-bezier(.2,.7,.3,1)_both] ${
-              toast.ok ? "bg-[#14210f] text-[#bef264]" : "bg-[#ef4444] text-white"
-            }`}
+        {review ? (
+          <button
+            onClick={goBack}
+            className="w-full flex items-center justify-center gap-2 rounded-full bg-[#10b95a] text-white text-[14px] font-bold py-3.5 shadow-[0_8px_24px_rgba(16,185,90,0.3)] hover:brightness-105 active:scale-[0.99] transition"
           >
-            {toast.text}
-          </div>
+            <ChevronLeft size={16} strokeWidth={2.4} />
+            Back to Saved Scans
+          </button>
+        ) : (
+          <>
+            {toast && (
+              <div
+                role="status"
+                className={`absolute -top-2 left-1/2 -translate-x-1/2 -translate-y-full z-30 rounded-full px-4 py-2 text-[11px] font-semibold shadow-lg animate-[np-enter-up_300ms_cubic-bezier(.2,.7,.3,1)_both] ${
+                  toast.ok ? "bg-[#14210f] text-[#bef264]" : "bg-[#ef4444] text-white"
+                }`}
+              >
+                {toast.text}
+              </div>
+            )}
+            <button
+              onClick={handleSave}
+              className="w-full flex items-center justify-center gap-2 rounded-full bg-[#10b95a] text-white text-[14px] font-bold py-3.5 shadow-[0_8px_24px_rgba(16,185,90,0.3)] hover:brightness-105 active:scale-[0.99] transition"
+            >
+              <Download size={16} strokeWidth={2.4} />
+              Save Map
+            </button>
+            <div className="mt-2.5 flex items-center justify-center gap-4">
+              <button onClick={onBackToMap} className="text-[11.5px] font-semibold text-[#787f7b] hover:text-[#141715] transition">
+                Return to map
+              </button>
+              <button onClick={onNewScan} className="text-[11.5px] font-semibold text-[#0fb859] hover:brightness-110 transition">
+                Start new scan
+              </button>
+            </div>
+          </>
         )}
-        <button
-          onClick={handleSave}
-          className="w-full flex items-center justify-center gap-2 rounded-full bg-[#10b95a] text-white text-[14px] font-bold py-3.5 shadow-[0_8px_24px_rgba(16,185,90,0.3)] hover:brightness-105 active:scale-[0.99] transition"
-        >
-          <Download size={16} strokeWidth={2.4} />
-          Save Map
-        </button>
-        <div className="mt-2.5 flex items-center justify-center gap-4">
-          <button onClick={onBackToMap} className="text-[11.5px] font-semibold text-[#787f7b] hover:text-[#141715] transition">
-            Return to map
-          </button>
-          <button onClick={onNewScan} className="text-[11.5px] font-semibold text-[#0fb859] hover:brightness-110 transition">
-            Start new scan
-          </button>
-        </div>
       </div>
     </div>
   );

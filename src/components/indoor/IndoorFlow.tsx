@@ -7,7 +7,9 @@
 /*  (light). All navigation is state-based view switching; no routes.  */
 /* ------------------------------------------------------------------ */
 
+import { useState } from "react";
 import { useIndoorScan } from "@/hooks/useIndoorScan";
+import { loadSavedIndoorMaps, type SavedIndoorMap } from "@/lib/indoor/signal";
 import { IndoorSetup } from "./IndoorSetup";
 import { SensorCalibration } from "./SensorCalibration";
 import { LiveMapping } from "./LiveMapping";
@@ -15,6 +17,24 @@ import { ScanResults } from "./ScanResults";
 
 export function IndoorFlow({ onExitToSelect }: { onExitToSelect: () => void }) {
   const scan = useIndoorScan();
+  /** Non-null while reviewing a saved snapshot opened from the setup drawer. */
+  const [review, setReview] = useState<SavedIndoorMap | null>(null);
+
+  if (review) {
+    return (
+      <ScanResults
+        session={{ id: review.id, source: review.source }}
+        measurements={review.measurements}
+        landmarks={review.landmarks}
+        trail={review.trail ?? []}
+        onBackToMap={() => {}}
+        onNewScan={() => {}}
+        onSave={() => false}
+        review
+        onBackToSetup={() => setReview(null)}
+      />
+    );
+  }
 
   switch (scan.stage) {
     case "setup":
@@ -22,6 +42,10 @@ export function IndoorFlow({ onExitToSelect }: { onExitToSelect: () => void }) {
         <IndoorSetup
           onStart={() => scan.setStage("calibration")}
           onBack={onExitToSelect}
+          onOpenSaved={(id) => {
+            const saved = loadSavedIndoorMaps().find((m) => m.id === id);
+            if (saved) setReview(saved);
+          }}
         />
       );
     case "calibration":

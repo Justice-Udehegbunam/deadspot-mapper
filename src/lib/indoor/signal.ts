@@ -18,6 +18,7 @@ import {
   type PositionEstimate,
   type PromptSuggestion,
   type ScanSession,
+  type ScanSource,
   type SignalQuality,
 } from "./types";
 
@@ -289,14 +290,38 @@ export function coordRangeText(measurements: NetworkMeasurement[]): string | nul
 /*  Persistence (Save Map)                                             */
 /* ------------------------------------------------------------------ */
 
-/**
- * Save the finished scan: the room profile under `siwes_indoor_maps`
- * and weak-zone events under the app-wide `deadspot_logs` ledger.
- */
+/** A saved scan snapshot. `trail` is additive — the ISP hub readers in
+ *  `lib/isp/carriers.ts` only consume id/source/summary, so this stays
+ *  compatible with their exact expected shape. */
+export interface SavedIndoorMap {
+  id: string;
+  savedTs: number;
+  source: ScanSource;
+  startedTs: number;
+  finishedTs: number;
+  summary: { points: number; best: number | null; worst: number | null };
+  measurements: NetworkMeasurement[];
+  landmarks: Landmark[];
+  trail?: Point2D[];
+}
+
+function readStoredArray(key: string): unknown[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Save (or replace) a finished scan. Upsert by session.id: saving twice
+ *  never duplicates the map or its weak-zone ledger events. */
 export function saveIndoorMap(
   session: ScanSession,
   measurements: NetworkMeasurement[],
-  landmarks: Landmark[]
+  landmarks: Landmark[],
+  trail: Point2D[] = []
 ): { saved: boolean } {
   if (typeof window === "undefined") return { saved: false };
   try {
@@ -310,7 +335,7 @@ export function saveIndoorMap(
         : null,
     };
 
-    const map = {
+    const map: SavedIndoorMap = {
       id: session.id,
       savedTs: Date.now(),
       source: session.source,
@@ -319,13 +344,16 @@ export function saveIndoorMap(
       summary,
       measurements,
       landmarks,
+      trail,
     };
-    const mapsRaw = window.localStorage.getItem("siwes_indoor_maps");
-    const maps: unknown[] = mapsRaw ? JSON.parse(mapsRaw) : [];
+    const maps = readStoredArray("siwes_indoor_maps").filter(
+      (m) => (m as { id?: unknown })?.id !== session.id
+    );
     maps.push(map);
     window.localStorage.setItem("siwes_indoor_maps", JSON.stringify(maps.slice(-20)));
 
     // Dead-spot ledger: only genuinely weak measurements become events.
+    // Drop any prior events for this session before appending the new set.
     const deadZones = measurements
       .filter((m) => qualityOf(m.throughputMbps) === "weak")
       .map((m) => ({
@@ -338,17 +366,41 @@ export function saveIndoorMap(
         sessionId: session.id,
         simulated: m.source === "simulated",
       }));
-    if (deadZones.length > 0) {
-      const logsRaw = window.localStorage.getItem("deadspot_logs");
-      const logs: unknown[] = logsRaw ? JSON.parse(logsRaw) : [];
-      window.localStorage.setItem(
-        "deadspot_logs",
-        JSON.stringify([...logs, ...deadZones].slice(-200))
-      );
-    }
+    const logs = readStoredArray("deadspot_logs").filter(
+      (l) => (l as { sessionId?: unknown })?.sessionId !== session.id
+    );
+    window.localStorage.setItem(
+      "deadspot_logs",
+      JSON.stringify([...logs, ...deadZones].slice(-200))
+    );
     return { saved: true };
   } catch {
     return { saved: false };
+  }
+}
+
+/** Saved scans, newest first (read-only snapshots for the setup viewer). */
+export function loadSavedIndoorMaps(): SavedIndoorMap[] {
+  if (typeof window === "undefined") return [];
+  return readStoredArray("siwes_indoor_maps")
+    .filter((m): m is SavedIndoorMap => {
+      const r = m as Partial<SavedIndoorMap>;
+      return typeof r?.id === "string" && Array.isArray(r.measurements) && Array.isArray(r.landmarks);
+    })
+    .sort((a, b) => b.savedTs - a.savedTs);
+}
+
+/** Remove one saved scan and all of its weak-zone ledger events. */
+export function deleteSavedIndoorMap(id: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const maps = readStoredArray("siwes_indoor_maps").filter((m) => (m as { id?: unknown })?.id !== id);
+    const logs = readStoredArray("deadspot_logs").filter((l) => (l as { sessionId?: unknown })?.sessionId !== id);
+    window.localStorage.setItem("siwes_indoor_maps", JSON.stringify(maps));
+    window.localStorage.setItem("deadspot_logs", JSON.stringify(logs));
+    return true;
+  } catch {
+    return false;
   }
 }
 

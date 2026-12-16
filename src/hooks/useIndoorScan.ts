@@ -64,6 +64,11 @@ export function useIndoorScan() {
   const [savedOk, setSavedOk] = useState<boolean | null>(null);
   const [movementIdle, setMovementIdle] = useState(false);
   const [sampling, setSampling] = useState(false);
+  /** Sensor readout for the HUD, refreshed from the rAF loop (~4 Hz). */
+  const [sensorLive, setSensorLive] = useState<{ steps: number; headingDeg: number | null }>({
+    steps: 0,
+    headingDeg: null,
+  });
   const [sensors] = useState<SensorAvailability>(() => detectSensors());
 
   /* ---------------- refs (loop-safe mirrors) ---------------- */
@@ -86,6 +91,7 @@ export function useIndoorScan() {
   const frameMovedRef = useRef(false);
   const lastMoveTsRef = useRef(0); // last *applied* movement (any source)
   const idleCheckTsRef = useRef(0);
+  const statsCheckTsRef = useRef(0);
   /** Loop-safe mirror: applyMovement reads this instead of the simTarget
    *  state, so setting/reaching a target never restarts the rAF loop. */
   const simTargetRef = useRef<Point2D | null>(null);
@@ -264,9 +270,21 @@ export function useIndoorScan() {
           uncertaintyAcc = 0;
           posRef.current = { ...posRef.current, uncertaintyM: s.uncertaintyM };
         }
+        // Live step/heading readout so the first seconds of a walk give
+        // immediate feedback (no need to wait for the 10 s idle hint).
+        const nowMs = Date.now();
+        if (nowMs - statsCheckTsRef.current > 250) {
+          statsCheckTsRef.current = nowMs;
+          const headingDeg =
+            s.headingRad != null ? Math.round((s.headingRad * 180) / Math.PI) % 360 : null;
+          setSensorLive((prev) =>
+            prev.steps === s.steps && prev.headingDeg === headingDeg
+              ? prev
+              : { steps: s.steps, headingDeg }
+          );
+        }
         // Idle-hint check (~1 Hz, state flips only on change): if no step has
         // been applied for 10 s the user is probably sitting at a desk.
-        const nowMs = Date.now();
         if (nowMs - idleCheckTsRef.current > 1000) {
           idleCheckTsRef.current = nowMs;
           const idle = nowMs - lastMoveTsRef.current > 10000;
@@ -319,6 +337,12 @@ export function useIndoorScan() {
     return () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       sensorRef.current?.stop();
+      // Leaving the flow (menu drawer / navigation) cancels any Cloudflare
+      // probe still streaming and invalidates its eventual result.
+      scanGenRef.current += 1;
+      probeAbortRef.current?.abort();
+      probeAbortRef.current = null;
+      measBusyRef.current = false;
     };
   }, []);
 
@@ -337,6 +361,8 @@ export function useIndoorScan() {
     flushAccRef.current = { dx: 0, dy: 0 };
     lastMoveTsRef.current = Date.now();
     idleCheckTsRef.current = 0;
+    statsCheckTsRef.current = 0;
+    setSensorLive({ steps: 0, headingDeg: null });
     setMovementIdle(false);
     setPosition(ORIGIN);
     setTrail([{ x: 0, y: 0 }]);
@@ -404,6 +430,8 @@ export function useIndoorScan() {
     lastMoveTsRef.current = Date.now();
     lastMeasTsRef.current = Date.now();
     idleCheckTsRef.current = 0;
+    statsCheckTsRef.current = 0;
+    setSensorLive({ steps: 0, headingDeg: null });
     setMovementIdle(false);
     simTargetRef.current = null;
     setSimTargetState(null);
@@ -549,10 +577,10 @@ export function useIndoorScan() {
 
   /* ---------------- save map ---------------- */
   const saveMap = useCallback(() => {
-    const res = saveIndoorMap(sessionRef.current, measRef.current, landmarksRef.current);
+    const res = saveIndoorMap(sessionRef.current, measRef.current, landmarksRef.current, trail);
     setSavedOk(res.saved);
     return res.saved;
-  }, []);
+  }, [trail]);
 
   /* Latest measurement for the HUD. */
   const latest = measurements.length > 0 ? measurements[measurements.length - 1] : null;
@@ -564,6 +592,8 @@ export function useIndoorScan() {
     scanStatus, source, session, position, trail, measurements, landmarks,
     prompt, guidance, guidanceOpen, simTarget, simBias, simSpeed, measError, savedOk, sensors,
     latest, sampling,
+    steps: sensorLive.steps,
+    headingDeg: sensorLive.headingDeg,
     canFinish: measurements.length >= MIN_POINTS_FOR_RESULTS,
     // navigation + lifecycle
     startScan, pauseScan, resumeScan, finishScan, returnToMap, startNewScan, exitToSetup,

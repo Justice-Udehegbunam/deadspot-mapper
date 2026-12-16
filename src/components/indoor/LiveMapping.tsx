@@ -37,6 +37,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
     addLandmark, updateLandmark, removeLandmark,
     dismissPrompt, tagFromPrompt, openGuidance, closeGuidance,
     recalibrateOrigin, switchSource, movementIdle, sampleHere, sampling,
+    steps, headingDeg,
   } = scan;
 
   const [showHeatmap, setShowHeatmap] = useState(false);
@@ -144,17 +145,21 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
 
       {/* ---- Radar canvas ---- */}
       <div className="relative flex-1 min-h-0 mx-3 rounded-2xl overflow-hidden ring-1 ring-[#1e293b]">
+        {/* Pick mode allows taps even on a live-sensor walk; tap-to-walk
+            itself stays disabled for real sensors (handleCanvasTarget). */}
         <MappingCanvas
           position={position}
           trail={trail}
           measurements={measurements}
           landmarks={landmarks}
           showHeatmap={showHeatmap}
-          interactive={source === "simulated"}
+          interactive={source === "simulated" || editor?.kind === "pick"}
           paused={paused}
           theme="dark"
           onTarget={handleCanvasTarget}
-          onLandmarkClick={(l) => setEditor({ kind: "edit", landmark: l })}
+          onLandmarkClick={
+            editor?.kind === "pick" ? undefined : (l) => setEditor({ kind: "edit", landmark: l })
+          }
           target={simTarget}
         />
 
@@ -320,6 +325,22 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
               </div>
             </div>
           </div>
+          {/* Live sensor feedback — confirms steps/heading are registering
+              from the very first seconds of the walk. */}
+          {source === "sensors" && (
+            <div className="mt-2 flex items-center gap-1.5 text-[9.5px] font-medium text-[#8fa0b3] tabular-nums">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  headingDeg != null ? "bg-[#22c55e]" : "bg-[#eab308] animate-pulse"
+                }`}
+              />
+              {headingDeg == null
+                ? "Waiting for compass…"
+                : steps > 0
+                  ? `${steps} steps · ${headingDeg}°`
+                  : `Compass ${headingDeg}° · waiting for steps…`}
+            </div>
+          )}
           {/* Manual probe: standing still still deserves a fresh reading. */}
           <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#26364a] pt-2">
             <button
@@ -353,6 +374,9 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
             onSubmit={submitLandmark}
             onRemove={removeLandmark}
             onClose={() => setEditor(null)}
+            onPickOnMap={
+              editor.kind === "create" ? () => setEditor({ kind: "pick" }) : undefined
+            }
           />
         )}
         {editor?.kind === "pick" && (
