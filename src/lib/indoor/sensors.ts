@@ -11,6 +11,12 @@ import type { Point2D } from "./types";
 
 export const STRIDE_M = 0.72; // average adult walking stride
 
+/* Step detection thresholds (m/s² of gravity-free linear acceleration). */
+const STEP_PEAK = 1.35; // a realistic walking peak — screen taps are shorter
+const STEP_VALLEY = 0.55; // must drop below this before the next step arms
+const STEP_REFRACTORY_MS = 280; // minimum time between counted steps
+const FILTER_ALPHA = 0.35; // low-pass: one-sample spikes only contribute 35%
+
 export interface SensorAvailability {
   motion: boolean; // DeviceMotionEvent present
   orientation: boolean; // DeviceOrientationEvent present
@@ -76,64 +82,146 @@ export class SensorTracker {
 
   private stepBudget = 0;
   private lastStepTs = 0;
-  private lastMag = 9.81;
+  /** Low-passed linear-acceleration magnitude + hysteresis state. */
+  private filteredMag = 0;
+  private gravityVec: { x: number; y: number; z: number } | null = null;
+  private stepArmed = true;
+  private peakRun = 0;
+  private paused = false;
   private attached = false;
-  /** True once an absolute-true-North reading has been seen: ordinary
-   *  Android `deviceorientation.alpha` is relative to the handset's
-   *  initial pose and must never overwrite it. */
-  private hasTrueNorth = false;
+  /** Android's ordinary `deviceorientation.alpha` is relative to the
+   *  handset's initial pose; `deviceorientationabsolute.alpha` is true North
+   *  but often stalls/lags indoors. Keep a North offset: the high-rate
+   *  relative stream drives turns/reversals, absolute only anchors it. */
+  private northOffsetDeg = 0;
+  private hasNorthOffset = false;
+  private lastRelativeDeg: number | null = null;
+  private pendingAbsoluteDeg: number | null = null;
+
+  private static wrapDeg(d: number): number {
+    return ((d % 360) + 360) % 360;
+  }
+
+  /** Shortest signed angular distance from `from` to `to`, in (-180, 180]. */
+  private static angleDelta(from: number, to: number): number {
+    return ((to - from + 540) % 360) - 180;
+  }
+
+  private setHeading(deg: number): void {
+    this.headingRad = (SensorTracker.wrapDeg(deg) * Math.PI) / 180;
+  }
 
   private onMotion = (e: Event) => {
+    // While paused, motion events keep firing but must NOT accumulate
+    // step distance (or leave stale peak state for the resume).
+    if (this.paused) return;
     const me = e as DeviceMotionEvent;
-    const a = me.accelerationIncludingGravity;
-    if (!a || a.x == null) return;
-    const mag = Math.hypot(a.x, a.y ?? 0, a.z ?? 0);
+    const lin = me.acceleration;
+    let rawMag: number;
+
+    if (lin && lin.x != null && lin.y != null && lin.z != null) {
+      // Prefer the gravity-free vector when the device supplies it — no
+      // need to infer gravity from a 9.81 magnitude threshold.
+      rawMag = Math.hypot(lin.x, lin.y, lin.z);
+    } else {
+      // Fallback: track gravity per-axis with a slow EMA and subtract it,
+      // so a brief screen-tap spike can't masquerade as a gravity change.
+      const g = me.accelerationIncludingGravity;
+      if (!g || g.x == null) return;
+      const gx = g.x, gy = g.y ?? 0, gz = g.z ?? 0;
+      if (!this.gravityVec) {
+        this.gravityVec = { x: gx, y: gy, z: gz };
+        return; // baseline needs a frame before it can measure deviation
+      }
+      this.gravityVec.x = this.gravityVec.x * 0.92 + gx * 0.08;
+      this.gravityVec.y = this.gravityVec.y * 0.92 + gy * 0.08;
+      this.gravityVec.z = this.gravityVec.z * 0.92 + gz * 0.08;
+      rawMag = Math.hypot(
+        gx - this.gravityVec.x,
+        gy - this.gravityVec.y,
+        gz - this.gravityVec.z
+      );
+    }
+
+    // Low-pass filter: a single-sample tap contributes only 35% of its
+    // amplitude, so it never crosses the realistic walking peak.
+    this.filteredMag = this.filteredMag * (1 - FILTER_ALPHA) + rawMag * FILTER_ALPHA;
+    if (this.filteredMag < STEP_VALLEY) {
+      this.stepArmed = true; // valley reset before the next step can count
+      this.peakRun = 0;
+    }
+    this.peakRun = this.filteredMag > STEP_PEAK ? this.peakRun + 1 : 0;
+
     const now = performance.now();
-    // Rising-edge peak detector + 280 ms refractory ⇒ one step per swing.
-    if (mag > 10.6 && this.lastMag <= 10.6 && now - this.lastStepTs > 280) {
+    // Require two consecutive filtered peaks above threshold, a valley in
+    // between, and the refractory gap — taps/desk knocks are rejected.
+    if (this.stepArmed && this.peakRun >= 2 && now - this.lastStepTs > STEP_REFRACTORY_MS) {
+      this.stepArmed = false;
       this.lastStepTs = now;
       this.steps++;
       this.stepBudget += STRIDE_M;
     }
-    this.lastMag = mag;
   };
 
   private onOrientation = (e: Event) => {
     const oe = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
-    if (typeof oe.webkitCompassHeading === "number" || oe.absolute === true) {
-      this.hasTrueNorth = true;
+    // iOS reports true North directly on the ordinary event.
+    if (typeof oe.webkitCompassHeading === "number" && Number.isFinite(oe.webkitCompassHeading)) {
+      this.setHeading(oe.webkitCompassHeading);
+      return;
     }
-    // Once true North is known, relative alpha must not clobber it.
-    if (this.hasTrueNorth && typeof oe.webkitCompassHeading !== "number" && oe.absolute !== true) return;
-    this.applyHeading(oe);
+    if (oe.alpha == null || !Number.isFinite(oe.alpha)) return;
+    // W3C alpha is counter-clockwise; invert to clockwise-from-North. This
+    // stream is gyro-fused and high-rate — it owns live turns and reversals.
+    const relDeg = SensorTracker.wrapDeg(360 - oe.alpha);
+    this.lastRelativeDeg = relDeg;
+    // A first absolute bearing may have arrived before any relative reading
+    // — now it can be converted into a North offset.
+    if (!this.hasNorthOffset && this.pendingAbsoluteDeg != null) {
+      this.northOffsetDeg = SensorTracker.wrapDeg(this.pendingAbsoluteDeg - relDeg);
+      this.hasNorthOffset = true;
+      this.pendingAbsoluteDeg = null;
+    }
+    this.setHeading(this.hasNorthOffset ? relDeg + this.northOffsetDeg : relDeg);
   };
 
   private onOrientationAbsolute = (e: Event) => {
-    // Android Chrome only reports true North on this separate event.
-    this.hasTrueNorth = true;
-    this.applyHeading(e as DeviceOrientationEvent & { webkitCompassHeading?: number });
-  };
+    const oe = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
+    if (typeof oe.webkitCompassHeading === "number" && Number.isFinite(oe.webkitCompassHeading)) {
+      this.setHeading(oe.webkitCompassHeading);
+      return;
+    }
+    // Ignore null/invalid alpha — it must never flip the anchor on.
+    if (oe.alpha == null || !Number.isFinite(oe.alpha)) return;
+    const absDeg = SensorTracker.wrapDeg(360 - oe.alpha);
 
-  private applyHeading(oe: DeviceOrientationEvent & { webkitCompassHeading?: number }): void {
-    let deg: number | null = null;
-    if (typeof oe.webkitCompassHeading === "number") {
-      deg = oe.webkitCompassHeading; // iOS: 0..360 clockwise from North
-    } else if (oe.alpha != null) {
-      // W3C alpha is counter-clockwise from North, so invert and normalise
-      // (alpha=0 → 360° ≡ 0°, not a displayed "360°" heading).
-      deg = 360 - (((oe.alpha % 360) + 360) % 360);
+    if (this.lastRelativeDeg == null) {
+      // No relative stream yet: show the absolute bearing outright, but
+      // remember it so the first relative event can establish the offset.
+      this.pendingAbsoluteDeg = absDeg;
+      if (!this.hasNorthOffset) this.setHeading(absDeg);
+      return;
     }
-    if (deg != null && Number.isFinite(deg)) {
-      this.headingRad = ((deg % 360) * Math.PI) / 180;
+
+    const targetOffset = SensorTracker.wrapDeg(absDeg - this.lastRelativeDeg);
+    if (!this.hasNorthOffset) {
+      this.northOffsetDeg = targetOffset;
+      this.hasNorthOffset = true;
+    } else {
+      // Slowly absorb drift from the raw magnetometer; never let a lagging
+      // absolute reading jerk the live heading around metal/wiring.
+      const delta = SensorTracker.angleDelta(this.northOffsetDeg, targetOffset);
+      this.northOffsetDeg = SensorTracker.wrapDeg(this.northOffsetDeg + delta * 0.12);
     }
-  }
+    this.setHeading(this.lastRelativeDeg + this.northOffsetDeg);
+  };
 
   start(): void {
     if (this.attached || typeof window === "undefined") return;
     window.addEventListener("devicemotion", this.onMotion, { passive: true });
     window.addEventListener("deviceorientation", this.onOrientation, { passive: true });
     // Unsupported on iOS/Safari (ignore silently); on Android Chrome this
-    // is the ONLY source of true-North bearing.
+    // supplies the true-North ANCHOR for the relative stream above.
     window.addEventListener("deviceorientationabsolute", this.onOrientationAbsolute, { passive: true });
     this.attached = true;
   }
@@ -153,6 +241,27 @@ export class SensorTracker {
     this.steps = 0;
     this.stepBudget = 0;
     this.lastStepTs = 0;
+    // Clear peak/hysteresis state too, so a held gesture can't count as a
+    // step the moment after re-zeroing.
+    this.filteredMag = 0;
+    this.stepArmed = true;
+    this.peakRun = 0;
+  }
+
+  /** Suspend step accumulation (orientation updates continue). */
+  pause(): void {
+    this.paused = true;
+  }
+
+  /** Resume and discard anything accumulated while paused — otherwise a
+   *  desk-bound pause could teleport the user by several strides. */
+  resume(): void {
+    this.paused = false;
+    this.stepBudget = 0;
+    this.filteredMag = 0;
+    this.stepArmed = true;
+    this.peakRun = 0;
+    this.lastStepTs = performance.now();
   }
 
   /** Meters walked since the last poll (detected steps × stride). */

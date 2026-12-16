@@ -124,8 +124,10 @@ export const LANDMARK_ORDER: LandmarkCategory[] = [
   "deadzone",
 ];
 
-/** Hard clamp for the estimated position (meters from origin). */
-export const ROOM_LIMIT_M = 15;
+/** Half-width of the square mapping area. 30 m allows ~40 strides from
+ *  the origin before the edge is reached; hitting it is surfaced in the HUD
+ *  so users can walk back or re-zero instead of appearing frozen. */
+export const ROOM_LIMIT_M = 30;
 
 /** Breadcrumb/legend shared minimum for "enough data" decisions. */
 export const MIN_POINTS_FOR_RESULTS = 4;

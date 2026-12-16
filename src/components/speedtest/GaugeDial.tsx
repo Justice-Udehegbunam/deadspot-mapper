@@ -125,15 +125,6 @@ export function GaugeDial({ arcFrac, gaugeSpeed, emphFrac }: GaugeDialProps) {
             transition: "transform 120ms linear",
           }}
         >
-          {/* Soft green ambient glow along the needle tip's inner edge */}
-          <circle
-            cx={CX}
-            cy={CY - 92}
-            r={32}
-            fill="rgba(16, 185, 90, 0.28)"
-            style={{ filter: "blur(16px)" }}
-          />
-
           {/* Counterweight tail + tapered pointer */}
           <path
             d={`M ${CX - 0.7} ${CY - 126} L ${CX + 0.7} ${CY - 126} L ${CX + 3.2} ${

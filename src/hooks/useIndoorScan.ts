@@ -63,6 +63,9 @@ export function useIndoorScan() {
   const [measError, setMeasError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState<boolean | null>(null);
   const [movementIdle, setMovementIdle] = useState(false);
+  /** True after a walk reaches ROOM_LIMIT_M — surfaced instead of silently
+   *  freezing at the clamp boundary. */
+  const [roomEdgeHit, setRoomEdgeHit] = useState(false);
   const [sampling, setSampling] = useState(false);
   /** Sensor readout for the HUD, refreshed from the rAF loop (~4 Hz). */
   const [sensorLive, setSensorLive] = useState<{ steps: number; headingDeg: number | null }>({
@@ -91,6 +94,7 @@ export function useIndoorScan() {
   const frameMovedRef = useRef(false);
   const lastMoveTsRef = useRef(0); // last *applied* movement (any source)
   const idleCheckTsRef = useRef(0);
+  const roomEdgeRef = useRef(false);
   const statsCheckTsRef = useRef(0);
   /** Loop-safe mirror: applyMovement reads this instead of the simTarget
    *  state, so setting/reaching a target never restarts the rAF loop. */
@@ -193,7 +197,14 @@ export function useIndoorScan() {
     (dx: number, dy: number) => {
       if (dx === 0 && dy === 0) return;
       const p = posRef.current;
-      const next = clampRoom({ x: p.x + dx, y: p.y + dy });
+      const desired = { x: p.x + dx, y: p.y + dy };
+      const next = clampRoom(desired);
+      const hitEdge =
+        Math.abs(desired.x - next.x) > 1e-4 || Math.abs(desired.y - next.y) > 1e-4;
+      if (hitEdge && !roomEdgeRef.current) {
+        roomEdgeRef.current = true;
+        setRoomEdgeHit(true); // surfaced in the HUD: walk back or re-zero
+      }
       const moved = Math.hypot(next.x - p.x, next.y - p.y);
       if (moved < 1e-4) return;
 
@@ -364,6 +375,8 @@ export function useIndoorScan() {
     statsCheckTsRef.current = 0;
     setSensorLive({ steps: 0, headingDeg: null });
     setMovementIdle(false);
+    roomEdgeRef.current = false;
+    setRoomEdgeHit(false);
     setPosition(ORIGIN);
     setTrail([{ x: 0, y: 0 }]);
     setMeasurements([]);
@@ -405,12 +418,20 @@ export function useIndoorScan() {
   const pauseScan = useCallback(() => {
     lastPosSyncRef.current = 0;
     setPosition(posRef.current);
+    // Stop step accumulation while paused — otherwise motion events keep
+    // filling stepBudget and the resume teleports the user by those steps.
+    sensorRef.current?.pause();
     setScanStatus("paused");
   }, []);
   const resumeScan = useCallback(() => {
     lastMeasTsRef.current = Date.now();
     lastMoveTsRef.current = Date.now(); // grace period before the idle hint returns
     idleCheckTsRef.current = 0;
+    statsCheckTsRef.current = 0;
+    // Drops any stepBudget accumulated during the pause and resets the
+    // peak detector; clears the stale "no movement" hint immediately.
+    sensorRef.current?.resume();
+    setMovementIdle(false);
     setScanStatus("scanning");
   }, []);
 
@@ -485,6 +506,9 @@ export function useIndoorScan() {
     // HUD readout drops to 0 immediately, even while the scan is paused
     // (the rAF loop that normally refreshes it isn't running then).
     setSensorLive((prev) => ({ ...prev, steps: 0 }));
+    // Re-zeroing gives a full room of headroom again.
+    roomEdgeRef.current = false;
+    setRoomEdgeHit(false);
     posRef.current = { ...ORIGIN, headingRad: p.headingRad };
     setPosition(posRef.current);
   }, []);
@@ -600,7 +624,7 @@ export function useIndoorScan() {
     canFinish: measurements.length >= MIN_POINTS_FOR_RESULTS,
     // navigation + lifecycle
     startScan, pauseScan, resumeScan, finishScan, returnToMap, startNewScan, exitToSetup,
-    recalibrateOrigin, switchSource, movementIdle, sampleHere,
+    recalibrateOrigin, switchSource, movementIdle, roomEdgeHit, sampleHere,
     // simulation
     simTargetTo, simStep, simSetBias, simSetSpeed, simSudden, teleportTo,
     // landmarks

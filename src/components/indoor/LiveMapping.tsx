@@ -10,6 +10,7 @@
 import { useState } from "react";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Compass,
   Crosshair,
   Flag,
@@ -36,7 +37,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
     simTargetTo, teleportTo, simStep, simSetBias, simSetSpeed, simSudden,
     addLandmark, updateLandmark, removeLandmark,
     dismissPrompt, tagFromPrompt, openGuidance, closeGuidance,
-    recalibrateOrigin, switchSource, movementIdle, sampleHere, sampling,
+    recalibrateOrigin, switchSource, movementIdle, roomEdgeHit, sampleHere, sampling,
     steps, headingDeg,
   } = scan;
 
@@ -118,16 +119,27 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
               <span className={paused ? "text-[#eab308]" : "text-[#22c55e]"}>
                 {paused ? "Paused" : "Scanning…"}
               </span>
-              {source === "simulated" && (
-                <span className="ml-1 rounded-full bg-[#f59e0b]/15 border border-[#f59e0b]/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-[#fbbf24]">
-                  Simulated
-                </span>
-              )}
-              {source === "sensors" && (
-                <span className="ml-1 rounded-full bg-[#22c55e]/15 border border-[#22c55e]/40 px-1.5 py-px text-[9px] font-bold uppercase tracking-wider text-[#4ade80]">
-                  Live sensors
-                </span>
-              )}
+              <button
+                onClick={() => switchSource(source === "sensors" ? "simulated" : "sensors")}
+                title={
+                  source === "sensors"
+                    ? "Switch to a simulated walk"
+                    : "Switch back to live device sensors"
+                }
+                aria-label={
+                  source === "sensors"
+                    ? "Switch to simulated scan"
+                    : "Switch to live sensors scan"
+                }
+                className={`ml-1 inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-[9px] font-bold uppercase tracking-wider transition ${
+                  source === "sensors"
+                    ? "bg-[#22c55e]/15 border-[#22c55e]/40 text-[#4ade80] hover:bg-[#22c55e]/25"
+                    : "bg-[#f59e0b]/15 border-[#f59e0b]/40 text-[#fbbf24] hover:bg-[#f59e0b]/25"
+                }`}
+              >
+                <ArrowLeftRight size={9} strokeWidth={2.4} />
+                {source === "sensors" ? "Live sensors" : "Simulated"}
+              </button>
             </p>
           </div>
         </div>
@@ -239,7 +251,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
               </p>
               <p className="text-[10.5px] text-[#8fa0b3] mt-0.5 leading-relaxed">
                 Carry the device with you — each detected step advances the map. Sitting at a desk?
-                Switch to the labelled simulated walk instead.
+                Tap the mode pill in the header to switch to the labelled simulated walk anytime.
               </p>
               <div className="mt-2 flex items-center justify-center gap-2">
                 <button
@@ -357,6 +369,11 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
                   ? `${steps} steps · ${headingDeg}°`
                   : `Compass ${headingDeg}° · waiting for steps…`}
             </div>
+          )}
+          {source === "sensors" && roomEdgeHit && (
+            <p className="mt-1 text-[9px] font-semibold leading-snug text-[#fbbf24]">
+              Mapping edge reached — walk back toward the origin or tap Recalibrate to re-zero.
+            </p>
           )}
           {/* Manual probe: standing still still deserves a fresh reading. */}
           <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#26364a] pt-2">

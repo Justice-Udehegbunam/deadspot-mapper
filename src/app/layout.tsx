@@ -18,9 +18,13 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
+  // Chrome/extension-injected attributes on <html> (e.g.
+  // __gchrome_remoteframetoken) are not part of our markup. Suppress only
+  // this boundary's attribute diff; nested component mismatches still warn.
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">{children}</body>
