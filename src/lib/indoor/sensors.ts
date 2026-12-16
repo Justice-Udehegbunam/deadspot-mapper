@@ -17,6 +17,14 @@ const STEP_VALLEY = 0.55; // must drop below this before the next step arms
 const STEP_REFRACTORY_MS = 280; // minimum time between counted steps
 const FILTER_ALPHA = 0.35; // low-pass: one-sample spikes only contribute 35%
 
+const COMPASS_POINTS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
+
+/** Cardinal (8-point) name for a clockwise bearing (e.g. 195° → "S"). */
+export function compassPoint(deg: number): string {
+  const norm = ((deg % 360) + 360) % 360;
+  return COMPASS_POINTS[Math.round(norm / 45) % 8];
+}
+
 export interface SensorAvailability {
   motion: boolean; // DeviceMotionEvent present
   orientation: boolean; // DeviceOrientationEvent present
@@ -163,57 +171,65 @@ export class SensorTracker {
     }
   };
 
-  private onOrientation = (e: Event) => {
-    const oe = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
-    // iOS reports true North directly on the ordinary event.
-    if (typeof oe.webkitCompassHeading === "number" && Number.isFinite(oe.webkitCompassHeading)) {
-      this.setHeading(oe.webkitCompassHeading);
-      return;
-    }
-    if (oe.alpha == null || !Number.isFinite(oe.alpha)) return;
-    // W3C alpha is counter-clockwise; invert to clockwise-from-North. This
-    // stream is gyro-fused and high-rate — it owns live turns and reversals.
-    const relDeg = SensorTracker.wrapDeg(360 - oe.alpha);
-    this.lastRelativeDeg = relDeg;
+  /** High-rate gyro-fused stream (W3C alpha is CCW → inverted to CW).
+   *  This owns instantaneous 90°/180° turns on both platforms. */
+  private applyRelativeDeg(relDeg: number): void {
+    this.lastRelativeDeg = SensorTracker.wrapDeg(relDeg);
     // A first absolute bearing may have arrived before any relative reading
     // — now it can be converted into a North offset.
     if (!this.hasNorthOffset && this.pendingAbsoluteDeg != null) {
-      this.northOffsetDeg = SensorTracker.wrapDeg(this.pendingAbsoluteDeg - relDeg);
+      this.northOffsetDeg = SensorTracker.wrapDeg(this.pendingAbsoluteDeg - this.lastRelativeDeg);
       this.hasNorthOffset = true;
       this.pendingAbsoluteDeg = null;
     }
-    this.setHeading(this.hasNorthOffset ? relDeg + this.northOffsetDeg : relDeg);
+    this.setHeading(this.hasNorthOffset ? this.lastRelativeDeg + this.northOffsetDeg : this.lastRelativeDeg);
+  }
+
+  /** True-North anchor from magnetometer-style readings. `gain` stays small
+   *  for iOS's webkitCompassHeading: it is raw and lags/skews indoors during
+   *  reversals, so it corrects the offset slowly instead of the live heading. */
+  private applyAbsoluteDeg(absDeg: number, gain = 0.12): void {
+    const a = SensorTracker.wrapDeg(absDeg);
+    if (this.lastRelativeDeg == null) {
+      // No relative stream yet: show the absolute bearing outright, but
+      // remember it so the first relative event can establish the offset.
+      this.pendingAbsoluteDeg = a;
+      if (!this.hasNorthOffset) this.setHeading(a);
+      return;
+    }
+    const targetOffset = SensorTracker.wrapDeg(a - this.lastRelativeDeg);
+    if (!this.hasNorthOffset) {
+      this.northOffsetDeg = targetOffset;
+      this.hasNorthOffset = true;
+    } else {
+      const delta = SensorTracker.angleDelta(this.northOffsetDeg, targetOffset);
+      this.northOffsetDeg = SensorTracker.wrapDeg(this.northOffsetDeg + delta * gain);
+    }
+    this.setHeading(this.lastRelativeDeg + this.northOffsetDeg);
+  }
+
+  private onOrientation = (e: Event) => {
+    const oe = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
+    // iOS Safari delivers alpha (gyro) AND webkitCompassHeading together.
+    // Both are clockwise-from-North after alpha inversion — never early-return
+    // on the compass: use alpha for turns, compass only as a slow anchor.
+    if (oe.alpha != null && Number.isFinite(oe.alpha)) {
+      this.applyRelativeDeg(360 - oe.alpha);
+    }
+    if (typeof oe.webkitCompassHeading === "number" && Number.isFinite(oe.webkitCompassHeading)) {
+      this.applyAbsoluteDeg(oe.webkitCompassHeading, 0.015);
+    }
   };
 
   private onOrientationAbsolute = (e: Event) => {
     const oe = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
     if (typeof oe.webkitCompassHeading === "number" && Number.isFinite(oe.webkitCompassHeading)) {
-      this.setHeading(oe.webkitCompassHeading);
+      this.applyAbsoluteDeg(oe.webkitCompassHeading, 0.015);
       return;
     }
     // Ignore null/invalid alpha — it must never flip the anchor on.
     if (oe.alpha == null || !Number.isFinite(oe.alpha)) return;
-    const absDeg = SensorTracker.wrapDeg(360 - oe.alpha);
-
-    if (this.lastRelativeDeg == null) {
-      // No relative stream yet: show the absolute bearing outright, but
-      // remember it so the first relative event can establish the offset.
-      this.pendingAbsoluteDeg = absDeg;
-      if (!this.hasNorthOffset) this.setHeading(absDeg);
-      return;
-    }
-
-    const targetOffset = SensorTracker.wrapDeg(absDeg - this.lastRelativeDeg);
-    if (!this.hasNorthOffset) {
-      this.northOffsetDeg = targetOffset;
-      this.hasNorthOffset = true;
-    } else {
-      // Slowly absorb drift from the raw magnetometer; never let a lagging
-      // absolute reading jerk the live heading around metal/wiring.
-      const delta = SensorTracker.angleDelta(this.northOffsetDeg, targetOffset);
-      this.northOffsetDeg = SensorTracker.wrapDeg(this.northOffsetDeg + delta * 0.12);
-    }
-    this.setHeading(this.lastRelativeDeg + this.northOffsetDeg);
+    this.applyAbsoluteDeg(360 - oe.alpha);
   };
 
   start(): void {

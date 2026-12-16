@@ -25,6 +25,7 @@ import { LandmarkSheet } from "./LandmarkSheet";
 import { GuidanceOverlay } from "./GuidanceOverlay";
 import { SimToolbar } from "./SimToolbar";
 import type { IndoorScan } from "@/hooks/useIndoorScan";
+import { compassPoint } from "@/lib/indoor/sensors";
 import { LANDMARK_META, QUALITY, QUALITY_COLORS, type LandmarkCategory, type Landmark, type Point2D, type ScanSource } from "@/lib/indoor/types";
 
 const IS_DEV = process.env.NODE_ENV !== "production";
@@ -32,11 +33,11 @@ const IS_DEV = process.env.NODE_ENV !== "production";
 export function LiveMapping({ scan }: { scan: IndoorScan }) {
   const {
     scanStatus, source, position, trail, measurements, landmarks,
-    prompt, guidance, guidanceOpen, simTarget, simBias, simSpeed, measError,
+    prompt, guidance, guidanceOpen, guidancePrompt, simTarget, simBias, simSpeed, measError,
     pauseScan, resumeScan, finishScan, canFinish, exitToSetup,
     simTargetTo, teleportTo, simStep, simSetBias, simSetSpeed, simSudden,
     addLandmark, updateLandmark, removeLandmark,
-    dismissPrompt, tagFromPrompt, openGuidance, closeGuidance,
+    dismissPrompt, tagFromPrompt, openGuidance, closeGuidance, dismissGuidancePrompt,
     recalibrateOrigin, switchSource, movementIdle, roomEdgeHit, sampleHere, sampling,
     steps, headingDeg,
   } = scan;
@@ -241,8 +242,33 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
           </div>
         )}
 
+        {/* Non-blocking guidance offer — never interrupts a mid-walk probe */}
+        {guidancePrompt && !guidanceOpen && !editor && !prompt && (
+          <div className="absolute left-1/2 top-3 -translate-x-1/2 z-30 animate-[np-enter-up_350ms_cubic-bezier(.2,.7,.3,1)_both]">
+            <div className="flex items-center gap-2 rounded-full bg-[#111a24]/95 border border-[#bef264]/40 px-3 py-2 shadow-[0_14px_34px_rgba(0,0,0,0.45)]">
+              <Compass size={13} className="text-[#bef264] shrink-0" />
+              <span className="whitespace-nowrap text-[10.5px] font-semibold text-white">
+                Stronger spot found
+              </span>
+              <button
+                onClick={openGuidance}
+                className="whitespace-nowrap rounded-full bg-[#bef264] px-2.5 py-1 text-[10px] font-bold text-[#14210f] hover:brightness-105 transition"
+              >
+                Tap for directions
+              </button>
+              <button
+                aria-label="Dismiss guidance offer"
+                onClick={dismissGuidancePrompt}
+                className="grid w-5 h-5 shrink-0 place-items-center rounded-full text-[#8fa0b3] hover:bg-white/10 transition"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Sensor-idle hint: real-sensor scan with no detected movement for 10 s */}
-        {source === "sensors" && movementIdle && !paused && !prompt && !editor && !guidanceOpen && idleDismissedIn !== source && (
+        {source === "sensors" && movementIdle && !paused && !prompt && !guidancePrompt && !editor && !guidanceOpen && idleDismissedIn !== source && (
           <div className="absolute left-1/2 top-3 -translate-x-1/2 z-30 w-[86%] max-w-[300px] animate-[np-enter-up_350ms_cubic-bezier(.2,.7,.3,1)_both]">
             <div className="rounded-2xl bg-[#111a24]/95 backdrop-blur-md border border-[#26364a] shadow-[0_14px_34px_rgba(0,0,0,0.45)] px-4 py-3 text-center">
               <p className="flex items-center justify-center gap-2 text-[12.5px] font-bold text-white">
@@ -250,8 +276,9 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
                 No movement detected
               </p>
               <p className="text-[10.5px] text-[#8fa0b3] mt-0.5 leading-relaxed">
-                Carry the device with you — each detected step advances the map. Sitting at a desk?
-                Tap the mode pill in the header to switch to the labelled simulated walk anytime.
+                Carry the device with you — each detected step advances the map. Turn the phone to
+                face each new direction; stepping backward while it faces forward still moves forward.
+                At a desk? Tap the header mode pill to switch to the labelled simulated walk.
               </p>
               <div className="mt-2 flex items-center justify-center gap-2">
                 <button
@@ -273,7 +300,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
 
         {/* Pick-point hint bar */}
         {editor?.kind === "pick" && (
-          <div className="absolute left-1/2 top-3 -translate-x-1/2 z-30 rounded-full bg-[#111a24]/95 border border-[#f59e0b]/40 px-3.5 py-1.5 text-[10.5px] font-semibold text-[#fbbf24] whitespace-nowrap">
+          <div className="absolute left-1/2 top-3 z-30 w-max max-w-[90%] -translate-x-1/2 rounded-2xl bg-[#111a24]/95 border border-[#f59e0b]/40 px-3.5 py-1.5 text-center text-[10.5px] font-semibold text-[#fbbf24]">
             {pickHint ?? "Tap a recorded point on the map to tag it"}
           </div>
         )}
@@ -366,8 +393,8 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
               {headingDeg == null
                 ? "Waiting for compass…"
                 : steps > 0
-                  ? `${steps} steps · ${headingDeg}°`
-                  : `Compass ${headingDeg}° · waiting for steps…`}
+                  ? `${steps} steps · Facing ${headingDeg}° ${compassPoint(headingDeg)}`
+                  : `Facing ${headingDeg}° ${compassPoint(headingDeg)} · waiting for steps…`}
             </div>
           )}
           {source === "sensors" && roomEdgeHit && (

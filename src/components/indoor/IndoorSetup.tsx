@@ -237,7 +237,7 @@ export function IndoorSetup({
                 {
                   icon: Compass,
                   title: "Hold the phone steady and level",
-                  body: "The compass needle follows the device heading — keep the phone flat and still until it settles before walking.",
+                  body: "The compass needle follows the device heading — keep the phone flat and still until it settles. Turn the phone to face the way you walk; stepping backward while it faces forward still advances forward.",
                 },
                 {
                   icon: Footprints,

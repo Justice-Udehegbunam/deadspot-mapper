@@ -57,6 +57,9 @@ export function useIndoorScan() {
   const [prompt, setPrompt] = useState<PromptSuggestion | null>(null);
   const [guidance, setGuidance] = useState<GuidanceInfo | null>(null);
   const [guidanceOpen, setGuidanceOpen] = useState(false);
+  /** Non-blocking "Stronger spot found" banner — replaces the old modal
+   *  that interrupted a walk with a stale, probe-delayed bearing. */
+  const [guidancePrompt, setGuidancePrompt] = useState(false);
   const [simTarget, setSimTargetState] = useState<Point2D | null>(null);
   const [simBias, setSimBiasState] = useState<SimBias>("neutral");
   const [simSpeed, setSimSpeedState] = useState(1.1);
@@ -132,7 +135,6 @@ export function useIndoorScan() {
     if ((statusRef.current !== "scanning" && !force) || measBusyRef.current) return;
     const gen = scanGenRef.current;
     const src = sourceRef.current;
-    const at = posRef.current;
     const sessionId = sessionRef.current.id;
 
     if (src === "sensors") {
@@ -144,20 +146,27 @@ export function useIndoorScan() {
         const live = await takeRealMeasurement(ac.signal);
         // Session reset / source switch while the probe ran — discard it.
         if (gen !== scanGenRef.current) return;
-        if (live.throughputMbps == null && live.latencyMs == null) {
+        // A failed probe is NOT a measured 0 Mbps reading — never fabricate
+        // one. Surface the failure immediately and record nothing.
+        if (live.throughputMbps == null) {
           failStreakRef.current++;
           setMeasError(
-            failStreakRef.current >= 2 ? "Live probe failed — measurements paused. Check your connection." : null
+            failStreakRef.current >= 2
+              ? "Live probe failed repeatedly — no sample recorded. Check your connection."
+              : "Live probe failed — no sample recorded. Check your connection."
           );
           return;
         }
         failStreakRef.current = 0;
         setMeasError(null);
+        // A real probe runs for up to ~3 s — where the user *started* the
+        // probe can be 3-4 m behind them. Stamp the position at completion.
+        const at = posRef.current;
         commitMeasurement({
           id: nextId("m"),
           ts: Date.now(),
           x: at.x, y: at.y,
-          throughputMbps: live.throughputMbps ?? 0,
+          throughputMbps: live.throughputMbps,
           latencyMs: live.latencyMs ?? 0,
           packetLossPct: null, // browsers cannot measure packet loss here
           wifiRssiDbm: null,   // browsers cannot expose Wi-Fi RSSI
@@ -178,6 +187,7 @@ export function useIndoorScan() {
     // Simulated scan — clearly labelled simulated samples.
     const bias = simRef.current?.effectiveBias() ?? "neutral";
     const s = simulateMeasurement(bias);
+    const at = posRef.current;
     commitMeasurement({
       id: nextId("m"),
       ts: Date.now(),
@@ -208,10 +218,15 @@ export function useIndoorScan() {
       const moved = Math.hypot(next.x - p.x, next.y - p.y);
       if (moved < 1e-4) return;
 
+      // In sensors mode the compass owns facing direction — a step must
+      // not overwrite it with the movement bearing (e.g. walking backwards).
+      // Simulated walks have no compass, so derive heading from movement.
       const heading =
-        moved > 0.02
-          ? Math.atan2(dx, dy) // bearing clockwise from north (y = north)
-          : p.headingRad;
+        sourceRef.current === "sensors"
+          ? p.headingRad
+          : moved > 0.02
+            ? Math.atan2(dx, dy) // bearing clockwise from north (y = north)
+            : p.headingRad;
       posRef.current = { ...next, headingRad: heading, uncertaintyM: p.uncertaintyM, ts: Date.now() };
       distSinceRef.current += moved;
       frameMovedRef.current = true; // REAL applied movement (may be wall-blocked upstream)
@@ -256,6 +271,23 @@ export function useIndoorScan() {
     []
   );
 
+  /** Push the sensor compass into the rendered position even with zero
+   *  movement — standing still and turning must rotate the map cone. */
+  const syncHeadingFromSensor = useCallback(() => {
+    const s = sensorRef.current;
+    if (!s || s.headingRad == null) return;
+    const h = s.headingRad;
+    const cur = posRef.current.headingRad;
+    const turnDeg =
+      cur == null
+        ? 360
+        : Math.abs(Math.atan2(Math.sin(h - cur), Math.cos(h - cur))) * (180 / Math.PI);
+    if (turnDeg >= 2) {
+      posRef.current = { ...posRef.current, headingRad: h };
+      setPosition(posRef.current); // updates cone + compass badge immediately
+    }
+  }, []);
+
   /* ---------------- main scan loop ---------------- */
   useEffect(() => {
     if (stage !== "scan" || scanStatus !== "scanning") return;
@@ -271,6 +303,8 @@ export function useIndoorScan() {
       const src = sourceRef.current;
       if (src === "sensors" && sensorRef.current) {
         const s = sensorRef.current;
+        // d may be 0 (standing still) — heading still needs to track turns.
+        syncHeadingFromSensor();
         const d = s.consumeStepDistance();
         if (d > 0) {
           const unit = s.headingUnit();
@@ -331,17 +365,34 @@ export function useIndoorScan() {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     };
-  }, [stage, scanStatus, bufferMovement, flushBuffer, takeMeasurement]);
+  }, [stage, scanStatus, bufferMovement, flushBuffer, takeMeasurement, syncHeadingFromSensor]);
 
-  /* Auto-guidance once enough data exists (first time only). */
+  /* Once enough data exists, offer a NON-BLOCKING banner. The user opens
+   * directions when convenient — no modal interruption with a bearing that
+   * was already stale by the time the probe resolved. */
   useEffect(() => {
     if (stage === "scan" && measurements.length >= 5 && !autoGuidedRef.current) {
       autoGuidedRef.current = true;
-      setGuidance(computeGuidance(measurements, posRef.current, landmarks));
-      setGuidanceOpen(true);
+      setGuidancePrompt(true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [measurements.length, stage]);
+
+  /* While the guidance card is open, keep turn/distance in step with the
+   * live compass + position: turning the phone rotates the arrow to 0°,
+   * walking back shrinks distanceM. */
+  useEffect(() => {
+    if (!guidanceOpen) return;
+    let alive = true;
+    void Promise.resolve().then(() => {
+      if (!alive) return;
+      const fresh = computeGuidance(measRef.current, posRef.current, landmarks);
+      if (fresh) setGuidance(fresh);
+      else setGuidanceOpen(false); // already on the strongest measured spot
+    });
+    return () => {
+      alive = false;
+    };
+  }, [guidanceOpen, position, measurements.length, landmarks]);
 
   /* ---------------- lifecycle ---------------- */
   useEffect(() => {
@@ -384,6 +435,7 @@ export function useIndoorScan() {
     setPrompt(null);
     setGuidance(null);
     setGuidanceOpen(false);
+    setGuidancePrompt(false);
     simTargetRef.current = null;
     setSimTargetState(null);
     setMeasError(null);
@@ -431,9 +483,10 @@ export function useIndoorScan() {
     // Drops any stepBudget accumulated during the pause and resets the
     // peak detector; clears the stale "no movement" hint immediately.
     sensorRef.current?.resume();
+    syncHeadingFromSensor(); // phone may have turned while paused
     setMovementIdle(false);
     setScanStatus("scanning");
-  }, []);
+  }, [syncHeadingFromSensor]);
 
   /**
    * Switch the movement source mid-scan (escape hatch for desktops that
@@ -447,7 +500,12 @@ export function useIndoorScan() {
     cancelInFlightProbe();
     sensorRef.current?.stop();
     sensorRef.current = src === "sensors" ? new SensorTracker() : null;
-    if (sensorRef.current) sensorRef.current.start();
+    if (sensorRef.current) {
+      sensorRef.current.start();
+      // Switching to live sensors while paused must not accumulate steps
+      // until the user actually resumes.
+      if (statusRef.current === "paused" || scanStatus === "paused") sensorRef.current.pause();
+    }
     lastMoveTsRef.current = Date.now();
     lastMeasTsRef.current = Date.now();
     idleCheckTsRef.current = 0;
@@ -460,7 +518,7 @@ export function useIndoorScan() {
     sessionRef.current = s;
     setSession(s);
     setSource(src);
-  }, [cancelInFlightProbe]);
+  }, [cancelInFlightProbe, scanStatus]);
 
   const finishScan = useCallback(() => {
     if (measRef.current.length < MIN_POINTS_FOR_RESULTS) return;
@@ -474,8 +532,15 @@ export function useIndoorScan() {
     setStage("results");
   }, [cancelInFlightProbe]);
 
-  /** Re-enter the live map from results (data preserved). */
+  /** Re-enter the live map from results (data preserved). finishScan()
+   *  detached the sensor listeners — re-attach them in a paused state so
+   *  tapping Resume actually receives steps/compass again. */
   const returnToMap = useCallback(() => {
+    if (sourceRef.current === "sensors" && sensorRef.current) {
+      sensorRef.current.start();
+      sensorRef.current.pause(); // results → live map returns paused
+    }
+    statusRef.current = "paused";
     setScanStatus("paused");
     setStage("scan");
   }, []);
@@ -591,23 +656,24 @@ export function useIndoorScan() {
     return p;
   }, [prompt]);
 
-  // Landmarks ref so openGuidance sees latest without re-creating.
-  const landmarksRef = useRef<Landmark[]>([]);
-  useEffect(() => { landmarksRef.current = landmarks; }, [landmarks]);
-
   const openGuidance = useCallback(() => {
-    setGuidance(computeGuidance(measRef.current, posRef.current, landmarksRef.current));
+    syncHeadingFromSensor(); // freshest facing before computing directions
+    const fresh = computeGuidance(measRef.current, posRef.current, landmarks);
+    if (!fresh) return; // already standing on the best recorded spot
+    setGuidance(fresh);
+    setGuidancePrompt(false);
     setGuidanceOpen(true);
-  }, []);
+  }, [syncHeadingFromSensor, landmarks]);
 
   const closeGuidance = useCallback(() => setGuidanceOpen(false), []);
+  const dismissGuidancePrompt = useCallback(() => setGuidancePrompt(false), []);
 
   /* ---------------- save map ---------------- */
   const saveMap = useCallback(() => {
-    const res = saveIndoorMap(sessionRef.current, measRef.current, landmarksRef.current, trail);
+    const res = saveIndoorMap(sessionRef.current, measRef.current, landmarks, trail);
     setSavedOk(res.saved);
     return res.saved;
-  }, [trail]);
+  }, [trail, landmarks]);
 
   /* Latest measurement for the HUD. */
   const latest = measurements.length > 0 ? measurements[measurements.length - 1] : null;
@@ -617,7 +683,7 @@ export function useIndoorScan() {
     stage, setStage,
     // scan state
     scanStatus, source, session, position, trail, measurements, landmarks,
-    prompt, guidance, guidanceOpen, simTarget, simBias, simSpeed, measError, savedOk, sensors,
+    prompt, guidance, guidanceOpen, guidancePrompt, simTarget, simBias, simSpeed, measError, savedOk, sensors,
     latest, sampling,
     steps: sensorLive.steps,
     headingDeg: sensorLive.headingDeg,
@@ -630,7 +696,7 @@ export function useIndoorScan() {
     // landmarks
     addLandmark, updateLandmark, removeLandmark,
     // prompts + guidance
-    dismissPrompt, tagFromPrompt, openGuidance, closeGuidance, setGuidanceOpen,
+    dismissPrompt, tagFromPrompt, openGuidance, closeGuidance, setGuidanceOpen, dismissGuidancePrompt,
     // persistence
     saveMap,
   };

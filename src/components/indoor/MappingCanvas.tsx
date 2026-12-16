@@ -20,6 +20,7 @@ import {
   type PositionEstimate,
 } from "@/lib/indoor/types";
 import { boundsOf, qualityOf, QUALITY_COLORS } from "@/lib/indoor/signal";
+import { compassPoint } from "@/lib/indoor/sensors";
 
 export interface MappingCanvasProps {
   position: PositionEstimate;
@@ -362,6 +363,14 @@ export function MappingCanvas({
             <circle cx={pos.x} cy={pos.y} r={6.5} fill="#4ade80" stroke={t.posRing} strokeWidth={2.5} />
           </g>
 
+          {/* ---- north-up orientation cues on the radar edges ---- */}
+          <g pointerEvents="none" fontSize={8} fontWeight={700} fill={t.label} opacity={0.75}>
+            <text x={size.w / 2} y={12} textAnchor="middle">N ↑</text>
+            <text x={size.w - 8} y={size.h / 2 + 3} textAnchor="end">E</text>
+            <text x={8} y={size.h / 2 + 3} textAnchor="start">W</text>
+            <text x={size.w / 2} y={size.h - 8} textAnchor="middle">S</text>
+          </g>
+
           {/* ---- heading compass badge (top-right) ---- */}
           <g transform={`translate(${size.w - 34}, 34)`} pointerEvents="none">
             <circle r={16} fill={t.chip} stroke={theme === "dark" ? "#26364a" : "#dfe7e2"} strokeWidth={1} />
@@ -370,8 +379,25 @@ export function MappingCanvas({
                 <path d="M 0 -9 L 4 5 L 0 2.5 L -4 5 Z" fill="#22c55e" />
               </g>
             )}
-            <text textAnchor="middle" y={-6} fontSize={6.5} fill={t.label}>N</text>
+            {/* fixed cardinal ring — the arrow rotates inside it */}
+            <text textAnchor="middle" y={-21} fontSize={6.5} fill={t.label}>N</text>
+            <text textAnchor="middle" x={21} y={2.3} fontSize={6.5} fill={t.label}>E</text>
+            <text textAnchor="middle" y={27} fontSize={6.5} fill={t.label}>S</text>
+            <text textAnchor="middle" x={-21} y={2.3} fontSize={6.5} fill={t.label}>W</text>
           </g>
+          {headingDeg != null && (
+            <text
+              x={size.w - 34}
+              y={68}
+              textAnchor="middle"
+              fontSize={8}
+              fontWeight={700}
+              fill={t.label}
+              pointerEvents="none"
+            >
+              N-up · {headingDeg}° {compassPoint(headingDeg)}
+            </text>
+          )}
         </svg>
       )}
 
