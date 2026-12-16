@@ -1,14 +1,19 @@
 /* ------------------------------------------------------------------ */
 /*  Indoor mapper — network measurement pipeline                       */
 /*                                                                     */
-/*  Real measurements reuse the existing /api/probe contract:          */
-/*    GET ?ping=1   → round-trip latency                               */
-/*    GET ?bytes=N  → download throughput                              */
+/*  Real samples use the SAME Cloudflare edge as Step 1's speed test:  */
+/*    __down?bytes=0      → round-trip latency                         */
+/*    __down?bytes=1e6    → short-burst download throughput            */
+/*  The local /api/probe route is deliberately NOT used here: on a     */
+/*  laptop it measures OS loopback, and on a phone it measures the     */
+/*  Wi-Fi hop to that laptop — neither is the internet/cellular path   */
+/*  an indoor dead-spot map is meant to characterise.                  */
 /*  Packet loss and Wi-Fi RSSI are NOT measurable from a browser here  */
-/*  (RSSI is reserved as null and documented as a limitation).          */
-/*  Simulated samples are generated separately and always labelled.    */
+/*  (RSSI stays null, documented as a limitation). Simulated samples   */
+/*  are generated separately and always labelled as simulated.        */
 /* ------------------------------------------------------------------ */
 
+import { CF_LATENCY_URL } from "@/lib/speedTest";
 import type { SimBias } from "./simulator";
 
 export interface LiveProbe {
@@ -16,15 +21,20 @@ export interface LiveProbe {
   latencyMs: number | null;
 }
 
-const PROBE_BYTES = 200_000; // 200 KB — fast enough for walk-cadence probes
+/** 1 MB burst — 200 KB often completes before the radio link stabilises. */
+const CF_DOWNLOAD_BYTES = 1_000_000;
+const PROBE_TIMEOUT_MS = 12_000;
 
-/** One real measurement against the existing probe endpoint. */
+/** One real measurement across the actual internet path. */
 export async function takeRealMeasurement(): Promise<LiveProbe> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+
   // --- latency ---
   let latencyMs: number | null = null;
   try {
     const t0 = performance.now();
-    const res = await fetch("/api/probe?ping=1", { cache: "no-store" });
+    const res = await fetch(CF_LATENCY_URL(Date.now()), { cache: "no-store", signal: ac.signal });
     await res.arrayBuffer();
     if (res.ok) latencyMs = performance.now() - t0;
   } catch {
@@ -35,7 +45,10 @@ export async function takeRealMeasurement(): Promise<LiveProbe> {
   let throughputMbps: number | null = null;
   try {
     const t1 = performance.now();
-    const res = await fetch(`/api/probe?bytes=${PROBE_BYTES}`, { cache: "no-store" });
+    const res = await fetch(
+      `https://speed.cloudflare.com/__down?bytes=${CF_DOWNLOAD_BYTES}&cb=${Date.now().toString(36)}`,
+      { cache: "no-store", signal: ac.signal }
+    );
     const buf = await res.arrayBuffer();
     if (res.ok && buf.byteLength > 0) {
       const secs = (performance.now() - t1) / 1000;
@@ -43,6 +56,8 @@ export async function takeRealMeasurement(): Promise<LiveProbe> {
     }
   } catch {
     throughputMbps = null;
+  } finally {
+    clearTimeout(timer);
   }
 
   return { throughputMbps, latencyMs };

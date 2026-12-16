@@ -63,6 +63,7 @@ export function useIndoorScan() {
   const [measError, setMeasError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState<boolean | null>(null);
   const [movementIdle, setMovementIdle] = useState(false);
+  const [sampling, setSampling] = useState(false);
   const [sensors] = useState<SensorAvailability>(() => detectSensors());
 
   /* ---------------- refs (loop-safe mirrors) ---------------- */
@@ -85,6 +86,9 @@ export function useIndoorScan() {
   const frameMovedRef = useRef(false);
   const lastMoveTsRef = useRef(0); // last *applied* movement (any source)
   const idleCheckTsRef = useRef(0);
+  /** Loop-safe mirror: applyMovement reads this instead of the simTarget
+   *  state, so setting/reaching a target never restarts the rAF loop. */
+  const simTargetRef = useRef<Point2D | null>(null);
 
   useEffect(() => { statusRef.current = scanStatus; }, [scanStatus]);
   useEffect(() => { sourceRef.current = source; }, [source]);
@@ -98,14 +102,17 @@ export function useIndoorScan() {
     if (p) setPrompt(p);
   }, []);
 
-  const takeMeasurement = useCallback(async () => {
-    if (statusRef.current !== "scanning" || measBusyRef.current) return;
+  /** `force` allows the HUD's "Sample Here" button to take a reading even
+   *  while paused (e.g. standing still at a desk or window corner). */
+  const takeMeasurement = useCallback(async (force = false) => {
+    if ((statusRef.current !== "scanning" && !force) || measBusyRef.current) return;
     const src = sourceRef.current;
     const at = posRef.current;
     const sessionId = sessionRef.current.id;
 
     if (src === "sensors") {
       measBusyRef.current = true;
+      setSampling(true);
       try {
         const live = await takeRealMeasurement();
         if (live.throughputMbps == null && live.latencyMs == null) {
@@ -129,6 +136,7 @@ export function useIndoorScan() {
         });
       } finally {
         measBusyRef.current = false;
+        setSampling(false);
       }
       return;
     }
@@ -168,8 +176,10 @@ export function useIndoorScan() {
       frameMovedRef.current = true; // REAL applied movement (may be wall-blocked upstream)
       lastMoveTsRef.current = Date.now();
 
-      // Reached the tap target?
-      if (simTarget && Math.hypot(next.x - simTarget.x, next.y - simTarget.y) < 0.3) {
+      // Reached the tap target? (ref: no dependency → no rAF restart)
+      const target = simTargetRef.current;
+      if (target && Math.hypot(next.x - target.x, next.y - target.y) < 0.3) {
+        simTargetRef.current = null;
         setSimTargetState(null);
       }
 
@@ -185,7 +195,7 @@ export function useIndoorScan() {
         setPosition(posRef.current);
       }
     },
-    [simTarget]
+    []
   );
 
   /* Buffered flush: sim produces ~60 events/s; commit at ~15 fps. */
@@ -308,6 +318,7 @@ export function useIndoorScan() {
     setPrompt(null);
     setGuidance(null);
     setGuidanceOpen(false);
+    simTargetRef.current = null;
     setSimTargetState(null);
     setMeasError(null);
     setSavedOk(null);
@@ -324,11 +335,18 @@ export function useIndoorScan() {
       const s: ScanSession = { id: nextId("scan"), startedTs: Date.now(), finishedTs: null, source: src };
       sessionRef.current = s;
       setSession(s);
+      // Mirror synchronously: the origin sample must use the NEW source and
+      // status now, not after the state-sync effects run.
+      sourceRef.current = src;
+      statusRef.current = "scanning";
       setSource(src);
       setScanStatus("scanning");
       setStage("scan");
+      // Sample the starting spot immediately — otherwise (0, 0) stays
+      // unsampled until the user walks 1.1 m away from it.
+      void takeMeasurement();
     },
-    [resetSessionData]
+    [resetSessionData, takeMeasurement]
   );
 
   const pauseScan = useCallback(() => {
@@ -357,6 +375,7 @@ export function useIndoorScan() {
     lastMeasTsRef.current = Date.now();
     idleCheckTsRef.current = 0;
     setMovementIdle(false);
+    simTargetRef.current = null;
     setSimTargetState(null);
     const s: ScanSession = { ...sessionRef.current, source: src };
     sessionRef.current = s;
@@ -400,13 +419,23 @@ export function useIndoorScan() {
     setMeasurements(measRef.current);
     setLandmarks((ls) => ls.map((l) => ({ ...l, x: l.x - p.x, y: l.y - p.y })));
     setTrail((t) => t.map((q) => clampRoom({ x: q.x - p.x, y: q.y - p.y })));
+    // Re-zero the dead-reckoning drift too: uncertainty is derived from
+    // sensorRef.steps, so without this the ±X.X m warning sticks forever.
+    sensorRef.current?.resetSteps();
     posRef.current = { ...ORIGIN, headingRad: p.headingRad };
     setPosition(posRef.current);
   }, []);
 
+  /** HUD action: fresh reading at the current position, even while
+   *  paused (standing still at a desk / window corner). */
+  const sampleHere = useCallback(() => {
+    void takeMeasurement(true);
+  }, [takeMeasurement]);
+
   /* ---------------- simulation controls ---------------- */
   const simTargetTo = useCallback((p: Point2D) => {
     simRef.current?.setTarget(p);
+    simTargetRef.current = p;
     setSimTargetState(p);
   }, []);
 
@@ -502,11 +531,11 @@ export function useIndoorScan() {
     // scan state
     scanStatus, source, session, position, trail, measurements, landmarks,
     prompt, guidance, guidanceOpen, simTarget, simBias, simSpeed, measError, savedOk, sensors,
-    latest,
+    latest, sampling,
     canFinish: measurements.length >= MIN_POINTS_FOR_RESULTS,
     // navigation + lifecycle
     startScan, pauseScan, resumeScan, finishScan, returnToMap, startNewScan, exitToSetup,
-    recalibrateOrigin, switchSource, movementIdle,
+    recalibrateOrigin, switchSource, movementIdle, sampleHere,
     // simulation
     simTargetTo, simStep, simSetBias, simSetSpeed, simSudden, teleportTo,
     // landmarks

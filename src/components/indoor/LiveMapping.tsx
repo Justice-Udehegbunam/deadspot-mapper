@@ -11,6 +11,7 @@ import { useState } from "react";
 import {
   ArrowLeft,
   Compass,
+  Crosshair,
   Flag,
   MapPin,
   Pause,
@@ -35,7 +36,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
     simTargetTo, teleportTo, simStep, simSetBias, simSetSpeed, simSudden,
     addLandmark, updateLandmark, removeLandmark,
     dismissPrompt, tagFromPrompt, openGuidance, closeGuidance,
-    recalibrateOrigin, switchSource, movementIdle,
+    recalibrateOrigin, switchSource, movementIdle, sampleHere, sampling,
   } = scan;
 
   const [showHeatmap, setShowHeatmap] = useState(false);
@@ -299,7 +300,7 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
                     <span className="ml-1.5 text-[10.5px] font-medium text-[#8fa0b3]">{Math.round(latest.latencyMs)} ms</span>
                   </p>
                 ) : (
-                  <p className="text-[12px] text-[#5d6f82]">Walk to measure…</p>
+                  <p className="text-[12px] text-[#5d6f82]">Sampling origin…</p>
                 )}
                 {latest?.source === "simulated" && (
                   <span className="text-[8.5px] font-bold uppercase tracking-wider text-[#fbbf24]">simulated sample</span>
@@ -316,6 +317,21 @@ export function LiveMapping({ scan }: { scan: IndoorScan }) {
                 <p className="text-[14px] font-bold text-white tabular-nums">{distanceWalked.toFixed(1)} m</p>
               </div>
             </div>
+          </div>
+          {/* Manual probe: standing still still deserves a fresh reading. */}
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[#26364a] pt-2">
+            <button
+              onClick={sampleHere}
+              disabled={sampling}
+              title="Take an immediate reading at your current position"
+              className="flex items-center gap-1.5 rounded-full bg-[#22c55e]/15 border border-[#22c55e]/40 px-3 py-1.5 text-[10.5px] font-semibold text-[#4ade80] hover:bg-[#22c55e]/25 transition disabled:opacity-50"
+            >
+              <Crosshair size={12} />
+              {sampling ? "Sampling…" : "Sample Here"}
+            </button>
+            <span className="text-[9px] font-bold uppercase tracking-wider text-[#8fa0b3]">
+              {source === "sensors" ? "Cloudflare edge · real path" : "simulated sample"}
+            </span>
           </div>
           {measError && (
             <p className="mt-2 rounded-lg bg-[#ef4444]/10 border border-[#ef4444]/30 px-2.5 py-1.5 text-[10px] text-[#f87171]">

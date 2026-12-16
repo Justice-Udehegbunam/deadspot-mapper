@@ -340,7 +340,7 @@ export function MappingCanvas({
           <g pointerEvents="none">
             {position.headingRad != null && (
               <path
-                d={`M ${pos.x} ${pos.y} L ${pos.x + Math.sin((headingDeg! - 24) * (Math.PI / 180)) * -transform.scale * 2.6} ${pos.y - Math.cos((headingDeg! - 24) * (Math.PI / 180)) * transform.scale * 2.6} L ${pos.x + Math.sin((headingDeg! + 24) * (Math.PI / 180)) * -transform.scale * 2.6} ${pos.y - Math.cos((headingDeg! + 24) * (Math.PI / 180)) * transform.scale * 2.6} Z`}
+                d={`M ${pos.x} ${pos.y} L ${pos.x + Math.sin((headingDeg! - 24) * (Math.PI / 180)) * transform.scale * 2.6} ${pos.y - Math.cos((headingDeg! - 24) * (Math.PI / 180)) * transform.scale * 2.6} L ${pos.x + Math.sin((headingDeg! + 24) * (Math.PI / 180)) * transform.scale * 2.6} ${pos.y - Math.cos((headingDeg! + 24) * (Math.PI / 180)) * transform.scale * 2.6} Z`}
                 fill="#22c55e"
                 opacity={0.12}
               />
@@ -366,7 +366,7 @@ export function MappingCanvas({
           <g transform={`translate(${size.w - 34}, 34)`} pointerEvents="none">
             <circle r={16} fill={t.chip} stroke={theme === "dark" ? "#26364a" : "#dfe7e2"} strokeWidth={1} />
             {headingDeg != null && (
-              <g transform={`rotate(${-headingDeg})`}>
+              <g transform={`rotate(${headingDeg})`}>
                 <path d="M 0 -9 L 4 5 L 0 2.5 L -4 5 Z" fill="#22c55e" />
               </g>
             )}

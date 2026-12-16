@@ -78,6 +78,10 @@ export class SensorTracker {
   private lastStepTs = 0;
   private lastMag = 9.81;
   private attached = false;
+  /** True once an absolute-true-North reading has been seen: ordinary
+   *  Android `deviceorientation.alpha` is relative to the handset's
+   *  initial pose and must never overwrite it. */
+  private hasTrueNorth = false;
 
   private onMotion = (e: Event) => {
     const me = e as DeviceMotionEvent;
@@ -96,18 +100,41 @@ export class SensorTracker {
 
   private onOrientation = (e: Event) => {
     const oe = e as DeviceOrientationEvent & { webkitCompassHeading?: number };
-    let deg: number | null = null;
-    if (typeof oe.webkitCompassHeading === "number") deg = oe.webkitCompassHeading;
-    else if (oe.alpha != null) deg = 360 - oe.alpha; // Android: alpha is CCW
-    if (deg != null && Number.isFinite(deg)) {
-      this.headingRad = (deg * Math.PI) / 180;
+    if (typeof oe.webkitCompassHeading === "number" || oe.absolute === true) {
+      this.hasTrueNorth = true;
     }
+    // Once true North is known, relative alpha must not clobber it.
+    if (this.hasTrueNorth && typeof oe.webkitCompassHeading !== "number" && oe.absolute !== true) return;
+    this.applyHeading(oe);
   };
+
+  private onOrientationAbsolute = (e: Event) => {
+    // Android Chrome only reports true North on this separate event.
+    this.hasTrueNorth = true;
+    this.applyHeading(e as DeviceOrientationEvent & { webkitCompassHeading?: number });
+  };
+
+  private applyHeading(oe: DeviceOrientationEvent & { webkitCompassHeading?: number }): void {
+    let deg: number | null = null;
+    if (typeof oe.webkitCompassHeading === "number") {
+      deg = oe.webkitCompassHeading; // iOS: 0..360 clockwise from North
+    } else if (oe.alpha != null) {
+      // W3C alpha is counter-clockwise from North, so invert and normalise
+      // (alpha=0 → 360° ≡ 0°, not a displayed "360°" heading).
+      deg = 360 - (((oe.alpha % 360) + 360) % 360);
+    }
+    if (deg != null && Number.isFinite(deg)) {
+      this.headingRad = ((deg % 360) * Math.PI) / 180;
+    }
+  }
 
   start(): void {
     if (this.attached || typeof window === "undefined") return;
     window.addEventListener("devicemotion", this.onMotion, { passive: true });
     window.addEventListener("deviceorientation", this.onOrientation, { passive: true });
+    // Unsupported on iOS/Safari (ignore silently); on Android Chrome this
+    // is the ONLY source of true-North bearing.
+    window.addEventListener("deviceorientationabsolute", this.onOrientationAbsolute, { passive: true });
     this.attached = true;
   }
 
@@ -115,7 +142,17 @@ export class SensorTracker {
     if (!this.attached || typeof window === "undefined") return;
     window.removeEventListener("devicemotion", this.onMotion);
     window.removeEventListener("deviceorientation", this.onOrientation);
+    window.removeEventListener("deviceorientationabsolute", this.onOrientationAbsolute);
     this.attached = false;
+  }
+
+  /** Re-zero accumulated dead-reckoning drift after a manual
+   *  recalibration: uncertainty grows from `steps`, and any unspent
+   *  stepBudget would otherwise push the freshly-reset origin away. */
+  resetSteps(): void {
+    this.steps = 0;
+    this.stepBudget = 0;
+    this.lastStepTs = 0;
   }
 
   /** Meters walked since the last poll (detected steps × stride). */

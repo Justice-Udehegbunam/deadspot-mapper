@@ -206,7 +206,7 @@ export function SensorCalibration({
             })}
             {/* rotating sweep / steady preview needle */}
             <g
-              transform={`rotate(${previewDeg != null ? -previewDeg : 0} 104 104)`}
+              transform={`rotate(${previewDeg ?? 0} 104 104)`}
               className={previewDeg != null ? "" : "animate-[np-sweep_5s_linear_infinite]"}
               style={{ transformOrigin: "104px 104px" }}
             >
